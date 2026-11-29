@@ -162,7 +162,7 @@
         <article class="card">
           <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-equal"/></svg>
           <h3>Lossless re-coding</h3>
-          <p><code>optimize_jpeg</code> shrinks an existing JPEG without changing a pixel. <code>strip_metadata</code> removes EXIF, GPS and XMP the same way, keeping orientation and the color profile.</p>
+          <p><code>optimize_jpeg</code> shrinks an existing JPEG without changing a pixel. <code>strip_metadata</code> removes EXIF, GPS and XMP the same way, keeping orientation and the color profile. Experimental: <code>jpeg_to_jxl</code> recompresses a JPEG as JPEG XL with the same image.</p>
         </article>
         <article class="card">
           <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-image"/></svg>
@@ -183,18 +183,19 @@
       <div class="table-card">
         <table>
           <thead>
-            <tr><th>Photo</th><th>Original file</th><th>Lossless re-code<small>same pixels</small></th><th>Quality 80<small>full size</small></th><th>Quality 80<small>fit in 1600 px</small></th></tr>
+            <tr><th>Photo</th><th>Original file</th><th>Lossless re-code<small>same pixels</small></th><th>JPEG XL<small>same image, experimental</small></th><th>Quality 80<small>full size</small></th><th>Quality 80<small>fit in 1600 px</small></th></tr>
           </thead>
           <tbody>
-            <tr><td>Autumn leaves<small>3264 × 2448 · JPEG</small></td><td>2.62 MB</td><td>2.49 MB<small>−4.8%</small></td><td>1.90 MB<small>−27.3%</small></td><td>637 KB<small>−75.7%</small></td></tr>
-            <tr><td>Green canopy<small>3264 × 2448 · JPEG</small></td><td>2.68 MB</td><td>2.50 MB<small>−6.9%</small></td><td>1.50 MB<small>−44.3%</small></td><td>499 KB<small>−81.4%</small></td></tr>
-            <tr><td>Beach<small>4032 × 3024 · HEIC</small></td><td>2.16 MB</td><td class="na">—<small>not a JPEG</small></td><td>1.56 MB<small>−27.6%</small></td><td>344 KB<small>−84.1%</small></td></tr>
-            <tr><td>Lagoon<small>4032 × 3024 · HEIC</small></td><td>1.65 MB</td><td class="na">—<small>not a JPEG</small></td><td>1.17 MB<small>−29.0%</small></td><td>251 KB<small>−84.8%</small></td></tr>
+            <tr><td>Autumn leaves<small>3264 × 2448 · JPEG</small></td><td>2.62 MB</td><td>2.49 MB<small>−4.8%</small></td><td>2.06 MB<small>−21.3%</small></td><td>1.90 MB<small>−27.3%</small></td><td>637 KB<small>−75.7%</small></td></tr>
+            <tr><td>Green canopy<small>3264 × 2448 · JPEG</small></td><td>2.68 MB</td><td>2.50 MB<small>−6.9%</small></td><td>2.24 MB<small>−16.5%</small></td><td>1.50 MB<small>−44.3%</small></td><td>499 KB<small>−81.4%</small></td></tr>
+            <tr><td>Beach<small>4032 × 3024 · HEIC</small></td><td>2.16 MB</td><td class="na">—<small>not a JPEG</small></td><td class="na">—<small>not a JPEG</small></td><td>1.56 MB<small>−27.6%</small></td><td>344 KB<small>−84.1%</small></td></tr>
+            <tr><td>Lagoon<small>4032 × 3024 · HEIC</small></td><td>1.65 MB</td><td class="na">—<small>not a JPEG</small></td><td class="na">—<small>not a JPEG</small></td><td>1.17 MB<small>−29.0%</small></td><td>251 KB<small>−84.8%</small></td></tr>
           </tbody>
         </table>
       </div>
       <ul class="notes plain">
         <li><b>Lossless re-code</b> rewrites how an existing JPEG is stored; the decoded pixels are bit-identical. It only applies to JPEG files.</li>
+        <li><b>JPEG XL</b> stores the JPEG's own coefficients in a JPEG XL file, so the image is the same, and keeps what a decoder needs to write the original JPEG back byte for byte. It is experimental and only applies to JPEG files.</li>
         <li><b>Quality 80</b> re-encodes the pixels with the default settings (4:2:0). At full size, SSIMULACRA2 against the original pixels was 66.6 to 77.3 (100 means identical).</li>
         <li><b>Time</b> at full size on one core of an Apple M6 (native build): 0.15 to 0.17 s per photo to encode, 0.10 to 0.11 s for a lossless re-code. The WebAssembly build in this page is slower.</li>
         <li><b>The samples on this page</b> are 1200 px copies at quality 92 with all metadata removed, so the tool above has something to start from.</li>

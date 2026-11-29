@@ -128,6 +128,33 @@ frame's pixel count (100 megapixels by default) and the number of
 progressive scans. `optimize_jpeg`, which shares the decoders' parsing, is fuzzed weekly
 in CI.
 
+## JPEG XL (experimental)
+
+With the `jxl` feature, `jpeg_to_jxl` recompresses a JPEG as JPEG XL. The
+JPEG's coefficients are stored as they are, so the image is the same and
+only the entropy coding changes; a photo comes out about 10% smaller than
+the optimized JPEG. Unless turned off with
+`JxlOptions::reconstruction(false)`, the file also holds what a JPEG XL
+decoder needs to write the original JPEG back byte for byte.
+
+```toml
+smallpeg = { version = "0.17", features = ["jxl"] }
+```
+
+```rust
+if let Some(out) = smallpeg::jpeg_to_jxl(&jpeg) {
+    std::fs::write("photo.jxl", &out.data)?;
+    if out.reconstruction {
+        // the original JPEG can be had back from photo.jxl
+    }
+}
+```
+
+CMYK and RGB-coded JPEGs are not converted (`None`). The feature is
+outside the crate's compatibility promise: the functions and their output
+may change in any release. From JavaScript it is `smallpeg/jxl`
+([npm-api.md](npm-api.md#experimental-jpeg-xl)).
+
 ## Threads
 
 The optional `parallel` feature spreads encoding across cores with
