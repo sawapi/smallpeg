@@ -350,7 +350,7 @@ pub(crate) fn sparse_ac_par(c: &Component, threads: usize) -> SparseAc {
     let starts: Vec<usize> = (0..c.ah).step_by(rows).collect();
     let parts = crate::parallel::map(threads, &starts, |&first| {
         let mut ends = Vec::with_capacity(rows * c.aw);
-        let mut entries = Vec::new();
+        let mut entries = Vec::with_capacity(ac_nonzeros(c, first..(first + rows).min(c.ah)));
         for by in first..(first + rows).min(c.ah) {
             for bx in 0..c.aw {
                 let blk = &c.blocks[by * c.bw + bx];
@@ -376,10 +376,27 @@ pub(crate) fn sparse_ac_par(c: &Component, threads: usize) -> SparseAc {
     SparseAc { offsets, entries }
 }
 
+/// Nonzero AC coefficients in block rows `rows`. The entry lists are
+/// allocated at exactly this size: at q100 on noise they hold nearly every
+/// coefficient, and growing them by doubling would leave up to twice that
+/// allocated at the encoder's peak.
+fn ac_nonzeros(c: &Component, rows: std::ops::Range<usize>) -> usize {
+    rows.map(|by| {
+        c.blocks[by * c.bw..][..c.aw]
+            .iter()
+            // All 64 counted (vectorizes cleanly), then the DC taken off.
+            .map(|blk| {
+                blk.iter().map(|&v| (v != 0) as usize).sum::<usize>() - (blk[0] != 0) as usize
+            })
+            .sum::<usize>()
+    })
+    .sum()
+}
+
 pub(crate) fn sparse_ac(c: &Component) -> SparseAc {
     let n = c.aw * c.ah;
     let mut offsets = Vec::with_capacity(n + 1);
-    let mut entries = Vec::new();
+    let mut entries = Vec::with_capacity(ac_nonzeros(c, 0..c.ah));
     offsets.push(0u32);
     for by in 0..c.ah {
         for bx in 0..c.aw {
@@ -784,7 +801,12 @@ mod tests {
                         blk[1 + (rnd() % 20) as usize] = -7;
                     }
                 }
-                // padding columns stay whatever; they must be ignored
+                // DC is not an AC entry, whatever its value
+                blk[0] = (rnd() % 3) as i16 - 1;
+            }
+            // padding columns hold junk; they must be ignored
+            for blk in &mut blocks[by * bw + aw..(by + 1) * bw] {
+                blk.fill(9);
             }
         }
         let c = Component {
@@ -802,6 +824,14 @@ mod tests {
             energy: false,
         };
         let s = sparse_ac(&c);
+        // Allocated at exactly the right size (no doubling slack at the
+        // encoder's peak), and the parallel build agrees.
+        assert_eq!(s.entries.capacity(), s.entries.len());
+        for threads in [2, 3, 7] {
+            let p = sparse_ac_par(&c, threads);
+            assert_eq!((&p.offsets, &p.entries), (&s.offsets, &s.entries));
+            assert_eq!(p.entries.capacity(), p.entries.len());
+        }
         for &(ss, se) in &[(1usize, 63usize), (1, 5), (6, 63), (1, 2), (3, 63)] {
             for al in 0u8..=2 {
                 let mut dense = Vec::new();

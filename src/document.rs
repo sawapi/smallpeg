@@ -376,9 +376,8 @@ pub(crate) fn encode_document(
     let baseline_min_len = base_head.len() + (code_bits + payload).div_ceil(8) as usize + 2;
     let render_baseline = |out: Vec<u8>| -> Vec<u8> {
         let mut writer = BitWriter::new(out);
-        writer
-            .out
-            .reserve((code_bits + payload).div_ceil(8) as usize * 101 / 100 + 64);
+        let bytes = (code_bits + payload).div_ceil(8) as usize;
+        writer.out.reserve(bytes + bytes / 100 + 64);
         for_each_symbol(&comps, order, |tbl, sym, n, bits| {
             let (code, len) = tables[tbl].codes[sym as usize];
             writer.put(code, len);

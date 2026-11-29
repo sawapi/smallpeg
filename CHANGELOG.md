@@ -5,6 +5,13 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+- Encoding takes less memory at high quality: at most about 22 bytes per
+  pixel besides the input, down from 32 (quality 100, 4:4:4, noise). The
+  coefficient lists and the progressive output were grown by doubling;
+  they are now allocated at their final size. In WebAssembly this lets a
+  100-megapixel image at quality 100 and full color encode instead of
+  running out of memory. The output is unchanged.
+
 ## 0.17.1
 
 Faster progressive encoding and lossless re-coding. The output is

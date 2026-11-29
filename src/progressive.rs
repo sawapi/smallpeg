@@ -157,6 +157,9 @@ pub(crate) fn encode_progressive_scans(
         (0, dc0.1)
     };
 
+    // Coded size of the chosen script (headers estimated), to size the
+    // output once: grown by doubling, it would hold up to twice the file.
+    let mut total_bits = dc0.0.min(dc1.0);
     let mut scans: Vec<ScanSpec> = vec![DcFirst {
         al: dc_al,
         freqs: dc_freqs,
@@ -197,7 +200,8 @@ pub(crate) fn encode_progressive_scans(
                 }
             }
         }
-        let (_, split, al) = best;
+        let (bits, split, al) = best;
+        total_bits += bits;
         chain_al[ci] = al;
         match split {
             Some(sp) => {
@@ -332,6 +336,10 @@ pub(crate) fn encode_progressive_scans(
         }
         out
     };
+    // Byte stuffing adds about one byte in 256 on noise-like data. (Not
+    // `* 101 / 100`: that overflows a 32-bit usize for files over 42 MB.)
+    let bytes = (total_bits / 8) as usize;
+    out.reserve(bytes + bytes / 100 + 1024);
     if threads > 1 {
         for segment in crate::parallel::map(threads, &scans, |spec| write_scan(spec, Vec::new())) {
             out.extend_from_slice(&segment);
