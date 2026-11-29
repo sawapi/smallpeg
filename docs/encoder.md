@@ -61,8 +61,9 @@ equal quality without making individual images notably worse.
 
 Encoding is single-threaded unless the `parallel` feature is on. On one
 core of an Apple M6 (native build), an 8-megapixel phone photo
-(3264 x 2448) encodes in about 0.2 s at quality 80. WebAssembly is
-somewhat slower than native.
+(3264 x 2448) encodes in about 0.16 s at quality 80, and a lossless
+re-code of the same file takes about 0.1 s. WebAssembly is somewhat
+slower than native.
 
 Sources of the techniques and tables are listed in
 [THIRD_PARTY.md](../THIRD_PARTY.md).
