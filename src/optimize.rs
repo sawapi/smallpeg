@@ -21,7 +21,7 @@ use crate::ceil_div;
 use crate::component::{Component, interleave_order};
 use crate::huffman::{BitWriter, HuffTable, build_huff_table, emit_dht};
 use crate::progressive::encode_progressive_scans;
-use crate::symbols::for_each_symbol;
+use crate::symbols::{for_each_symbol, symbol_stats};
 
 /// Cap on total allocated coefficient blocks (~1 GiB of coefficients),
 /// so a forged SOF header cannot demand an absurd allocation.
@@ -1206,27 +1206,39 @@ pub(crate) fn encode_parsed(placed: Placed, p: Parsed, allow_progressive: bool) 
 
     // Baseline candidate: one interleaved scan, per-image Huffman tables.
     let n_tables = comps.iter().map(|c| c.table_class).max().unwrap_or(0) * 2 + 2;
-    let baseline = {
-        let mut out = head.clone();
-        emit_sof(&mut out, 0xC0);
-        out.extend_from_slice(&after_frame);
-        let mut freqs = vec![[0u32; 256]; n_tables];
-        for_each_symbol(&comps, &order, |tbl, sym, _n, _bits| {
-            freqs[tbl][sym as usize] += 1;
-        });
-        let tables: Vec<HuffTable> = freqs.iter().map(build_huff_table).collect();
-        for (id, t) in tables.iter().enumerate() {
-            emit_dht(&mut out, (id & 1) as u8, (id / 2) as u8, t);
-        }
-        let sos_len = 6 + 2 * comps.len() as u16;
-        out.extend_from_slice(&[0xFF, 0xDA]);
-        out.extend_from_slice(&sos_len.to_be_bytes());
-        out.push(comps.len() as u8);
-        for (i, c) in comps.iter().enumerate() {
-            out.push(i as u8 + 1);
-            out.push(((c.table_class as u8) << 4) | c.table_class as u8);
-        }
-        out.extend_from_slice(&[0x00, 0x3F, 0x00]);
+    // Header, tables and the exact entropy bit count come first, so the
+    // scan data is only written when baseline can still win.
+    let mut base_head = head.clone();
+    emit_sof(&mut base_head, 0xC0);
+    base_head.extend_from_slice(&after_frame);
+    let (freqs, payload) = symbol_stats(&comps, &order, n_tables, 1);
+    let tables: Vec<HuffTable> = freqs.iter().map(build_huff_table).collect();
+    for (id, t) in tables.iter().enumerate() {
+        emit_dht(&mut base_head, (id & 1) as u8, (id / 2) as u8, t);
+    }
+    let sos_len = 6 + 2 * comps.len() as u16;
+    base_head.extend_from_slice(&[0xFF, 0xDA]);
+    base_head.extend_from_slice(&sos_len.to_be_bytes());
+    base_head.push(comps.len() as u8);
+    for (i, c) in comps.iter().enumerate() {
+        base_head.push(i as u8 + 1);
+        base_head.push(((c.table_class as u8) << 4) | c.table_class as u8);
+    }
+    base_head.extend_from_slice(&[0x00, 0x3F, 0x00]);
+    let code_bits: u64 = freqs
+        .iter()
+        .zip(&tables)
+        .map(|(f, t)| {
+            f.iter()
+                .zip(&t.codes)
+                .map(|(&n, &(_, len))| n as u64 * len as u64)
+                .sum::<u64>()
+        })
+        .sum();
+    // Byte stuffing only adds bytes, so this never exceeds the real length.
+    let baseline_min_len =
+        base_head.len() + (code_bits + payload).div_ceil(8) as usize + before_end.len() + 2;
+    let render_baseline = |out: Vec<u8>| -> Vec<u8> {
         let mut writer = BitWriter::new(out);
         for_each_symbol(&comps, &order, |tbl, sym, n, bits| {
             let (code, len) = tables[tbl].codes[sym as usize];
@@ -1241,7 +1253,7 @@ pub(crate) fn encode_parsed(placed: Placed, p: Parsed, allow_progressive: bool) 
     };
 
     if !allow_progressive {
-        return baseline;
+        return render_baseline(base_head);
     }
     // Progressive candidate with the measured scan script; keep the smaller.
     let mut prog_head = head;
@@ -1249,7 +1261,11 @@ pub(crate) fn encode_parsed(placed: Placed, p: Parsed, allow_progressive: bool) 
     prog_head.extend_from_slice(&after_frame);
     let mut prog = encode_progressive_scans(&comps, &order, prog_head, 0);
     let eoi = prog.len() - 2;
-    prog.splice(eoi..eoi, before_end);
+    prog.splice(eoi..eoi, before_end.iter().copied());
+    if prog.len() <= baseline_min_len {
+        return prog;
+    }
+    let baseline = render_baseline(base_head);
     if prog.len() <= baseline.len() {
         prog
     } else {

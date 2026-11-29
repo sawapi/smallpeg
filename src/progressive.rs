@@ -3,7 +3,7 @@
 use crate::component::Component;
 use crate::huffman::{BitWriter, HuffTable, build_huff_table, emit_dht};
 use crate::symbols::{
-    SparseAc, ac_band_stats_multi, for_each_ac_band_symbol_sparse,
+    SparseAc, ac_band_stats_multi, ac_refine_stats, for_each_ac_band_symbol_sparse,
     for_each_ac_refine_symbol_sparse, for_each_dc_symbol, sparse_ac_par,
 };
 
@@ -90,14 +90,7 @@ pub(crate) fn encode_progressive_scans(
     // Refinement cost per level is independent of the chain's top, so it
     // is measured once per level.
     let ac_refine_cost = |ci: usize, al: u8| -> (u64, [u32; 256]) {
-        let mut freq = [0u32; 256];
-        let mut payload = 0u64;
-        for_each_ac_refine_symbol_sparse(&sparse[ci], 1, 63, al, |sym, n, _| {
-            if let Some(sym) = sym {
-                freq[sym as usize] += 1;
-            }
-            payload += n as u64;
-        });
+        let (freq, payload) = ac_refine_stats(&sparse[ci], 1, 63, al);
         (table_bits(&freq, payload), freq)
     };
 
