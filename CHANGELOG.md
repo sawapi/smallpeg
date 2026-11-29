@@ -5,6 +5,20 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+## 0.17.1
+
+Faster progressive encoding and lossless re-coding. The output is
+byte-identical to 0.17.0 and the API is unchanged.
+
+- `optimize_jpeg` and progressive encoding price and write the AC
+  refinement scans and the band statistics of the scan search with bit
+  masks instead of walking every coefficient. On photos of 6 to 12
+  megapixels, on one core of an Apple M6, `optimize_jpeg` takes 30 to
+  40% less time and progressive encoding 4 to 15% less.
+- `optimize_jpeg` writes the baseline candidate only when its length
+  can still beat the progressive one, as the encoder already did. The
+  chosen output does not change.
+
 ## 0.17.0
 
 New in the npm package: `smallpeg/jxl`, the experimental JPEG to JPEG XL
