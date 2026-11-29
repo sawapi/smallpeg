@@ -67,7 +67,8 @@ slower than native.
 
 Besides the pixels passed in, encoding takes about 10 bytes of memory
 per pixel with the default 4:2:0 chroma subsampling and 20 to 22 with
-full-resolution color (4:4:4), the most at quality 100 on noise.
+full-resolution color (4:4:4), the most at quality 100 on noise. With
+the `parallel` feature, add up to the size of the output.
 
 Sources of the techniques and tables are listed in
 [THIRD_PARTY.md](../THIRD_PARTY.md).
