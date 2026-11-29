@@ -684,51 +684,45 @@ pub(crate) fn ac_band_stats_multi(
             })
         })
         .collect();
-    let mut last = vec![[0usize; 3]; nb];
-    let mut first = vec![[true; 3]; nb];
+    let band_masks: Vec<u64> = bands.iter().map(|&(ss, se)| band_mask(ss, se)).collect();
+    // Bit category of each nonzero coefficient of the current block; only
+    // read at positions the block sets, so stale entries do no harm.
+    let mut cat = [0u8; 64];
     for w in s.offsets.windows(2) {
-        let ents = &s.entries[w[0] as usize..w[1] as usize];
-        for (b, &(ss, _)) in bands.iter().enumerate() {
-            last[b] = [ss - 1; 3];
-            first[b] = [true; 3];
+        // sig[al]: positions still nonzero after the point transform al,
+        // i.e. whose category exceeds al. Built without branches.
+        let mut sig = [0u64; 3];
+        for &(k, v) in &s.entries[w[0] as usize..w[1] as usize] {
+            let c = category(v as i32);
+            cat[k as usize] = c;
+            sig[0] |= 1u64 << k;
+            sig[1] |= ((c > 1) as u64) << k;
+            sig[2] |= ((c > 2) as u64) << k;
         }
-        for &(kp, v) in ents {
-            let k = kp as usize;
-            let a = (v as i32).unsigned_abs();
-            for (b, &(ss, se)) in bands.iter().enumerate() {
-                if k < ss || k > se {
-                    continue;
+        for ((&(ss, se), &bm), stb) in bands.iter().zip(&band_masks).zip(st.iter_mut()) {
+            for (al, stx) in stb.iter_mut().enumerate() {
+                let m0 = sig[al] & bm;
+                if m0 != 0 {
+                    flush(stx);
+                    let mut m = m0;
+                    let mut next = ss; // first position of the current run
+                    while m != 0 {
+                        let k = m.trailing_zeros() as usize;
+                        m &= m - 1;
+                        let run = k - next;
+                        stx.freq[0xF0] += (run / 16) as u32; // ZRLs
+                        let sz = cat[k] - al as u8;
+                        stx.freq[((run % 16) << 4) | sz as usize] += 1;
+                        stx.payload += sz as u64;
+                        next = k + 1;
+                    }
+                    if next > se {
+                        continue; // ends at se: no EOB
+                    }
                 }
-                for al in 0..3usize {
-                    let mag = (a >> al) as i32;
-                    if mag == 0 {
-                        break; // larger shifts are zero too
-                    }
-                    let stx = &mut st[b][al];
-                    if first[b][al] {
-                        flush(stx);
-                        first[b][al] = false;
-                    }
-                    let mut run = (k - last[b][al] - 1) as u32;
-                    while run > 15 {
-                        stx.freq[0xF0] += 1;
-                        run -= 16;
-                    }
-                    let sz = category(mag);
-                    stx.freq[((run as usize) << 4) | sz as usize] += 1;
-                    stx.payload += sz as u64;
-                    last[b][al] = k;
-                }
-            }
-        }
-        for (b, &(_, se)) in bands.iter().enumerate() {
-            for al in 0..3usize {
-                if last[b][al] < se {
-                    let stx = &mut st[b][al];
-                    stx.eobrun += 1;
-                    if stx.eobrun == 32767 {
-                        flush(stx);
-                    }
+                stx.eobrun += 1;
+                if stx.eobrun == 32767 {
+                    flush(stx);
                 }
             }
         }
