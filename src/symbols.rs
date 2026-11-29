@@ -693,6 +693,9 @@ pub(crate) fn ac_band_stats_multi(
         // i.e. whose category exceeds al. Built without branches.
         let mut sig = [0u64; 3];
         for &(k, v) in &s.entries[w[0] as usize..w[1] as usize] {
+            // SparseAc holds nonzero values only (sparse_ac, sparse_ac_par):
+            // sig[0] sets every entry, so a zero would be counted as a symbol.
+            debug_assert!(v != 0, "SparseAc entry with a zero value");
             let c = category(v as i32);
             cat[k as usize] = c;
             sig[0] |= 1u64 << k;
