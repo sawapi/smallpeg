@@ -6,13 +6,14 @@ entries before it record development that preceded publication.
 ## Unreleased
 
 - Encoding takes less memory at high quality: at most about 22 bytes per
-  pixel besides the input, down from 32 (quality 100, 4:4:4, noise; one
-  thread). The coefficient lists and the progressive output were grown by
-  doubling; they are now allocated at their final size, and with the
-  `parallel` feature the bands and scans no longer keep copies alongside
-  the merged result. In WebAssembly this lets a
-  100-megapixel image at quality 100 and full color encode instead of
-  running out of memory. The output is unchanged.
+  pixel besides the input, down from 28 to 32 depending on the image
+  size (quality 100, 4:4:4, noise; one thread). The coefficient lists
+  and the progressive output were grown by doubling; they are now
+  allocated at their final size, and with the `parallel` feature the
+  bands and scans no longer keep copies alongside the merged result. In
+  WebAssembly this lets a 100-megapixel image at quality 100 and full
+  color encode instead of running out of memory. The output is
+  unchanged.
 
 ## 0.17.1
 
