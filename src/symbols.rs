@@ -341,6 +341,9 @@ pub(crate) struct SparseAc {
 }
 
 /// Same result as `sparse_ac`, built over bands of block rows in parallel.
+/// The bands take their masks first, so the result is allocated once and
+/// each band writes its own part of it: no per-band copies alive next to
+/// the merged list.
 pub(crate) fn sparse_ac_par(c: &Component, threads: usize) -> SparseAc {
     let bands = threads.clamp(1, c.ah.max(1));
     if bands == 1 {
@@ -348,50 +351,88 @@ pub(crate) fn sparse_ac_par(c: &Component, threads: usize) -> SparseAc {
     }
     let rows = c.ah.div_ceil(bands);
     let starts: Vec<usize> = (0..c.ah).step_by(rows).collect();
-    let parts = crate::parallel::map(threads, &starts, |&first| {
-        let mut ends = Vec::with_capacity(rows * c.aw);
-        let mut entries = Vec::new();
-        for by in first..(first + rows).min(c.ah) {
-            for bx in 0..c.aw {
-                let blk = &c.blocks[by * c.bw + bx];
-                for (k, &v) in blk.iter().enumerate().skip(1) {
-                    if v != 0 {
-                        entries.push((k as u8, v));
-                    }
-                }
-                ends.push(entries.len() as u32);
-            }
-        }
-        (ends, entries)
+    let masks = crate::parallel::map(threads, &starts, |&first| {
+        ac_masks(c, first..(first + rows).min(c.ah))
     });
-    let total = parts.iter().map(|p| p.1.len()).sum();
-    let mut offsets = Vec::with_capacity(c.aw * c.ah + 1);
-    let mut entries = Vec::with_capacity(total);
-    offsets.push(0u32);
-    for (ends, part) in parts {
-        let base = entries.len() as u32;
-        offsets.extend(ends.iter().map(|&e| base + e));
-        entries.extend_from_slice(&part);
+    let counts: Vec<usize> = masks.iter().map(|m| ac_count(m)).collect();
+    let mut entries = vec![(0u8, 0i16); counts.iter().sum()];
+    let mut offsets = vec![0u32; c.aw * c.ah + 1];
+    let mut parts = Vec::with_capacity(starts.len());
+    let (mut rest, mut base) = (entries.as_mut_slice(), 0u32);
+    let ends = offsets[1..].chunks_mut(rows * c.aw);
+    for (((&first, m), &n), ends) in starts.iter().zip(&masks).zip(&counts).zip(ends) {
+        let (part, tail) = rest.split_at_mut(n);
+        parts.push((first, m, part, ends, base));
+        (rest, base) = (tail, base + n as u32);
     }
+    crate::parallel::for_each(parts.into_iter(), |(first, m, part, ends, base)| {
+        let (mut at, mut slot) = (0, 0);
+        for_each_ac_entry(c, first, m, |e| match e {
+            Some(e) => {
+                part[at] = e;
+                at += 1;
+            }
+            None => {
+                ends[slot] = base + at as u32;
+                slot += 1;
+            }
+        });
+    });
     SparseAc { offsets, entries }
 }
 
-pub(crate) fn sparse_ac(c: &Component) -> SparseAc {
-    let n = c.aw * c.ah;
-    let mut offsets = Vec::with_capacity(n + 1);
-    let mut entries = Vec::new();
-    offsets.push(0u32);
-    for by in 0..c.ah {
-        for bx in 0..c.aw {
-            let blk = &c.blocks[by * c.bw + bx];
-            for (k, &v) in blk.iter().enumerate().skip(1) {
-                if v != 0 {
-                    entries.push((k as u8, v));
-                }
+/// `nonzero_mask` without the DC bit, for each block in rows `rows`, in
+/// order. Built before the entries so that those can be allocated at
+/// exactly their size: at q100 on noise they hold nearly every coefficient,
+/// and growing them by doubling would leave up to twice that allocated at
+/// the encoder's peak. The second pass then reads only the masks and the
+/// nonzero values.
+fn ac_masks(c: &Component, rows: std::ops::Range<usize>) -> Vec<u64> {
+    rows.flat_map(|by| {
+        c.blocks[by * c.bw..][..c.aw]
+            .iter()
+            .map(|blk| nonzero_mask(blk) & !1)
+    })
+    .collect()
+}
+
+fn ac_count(masks: &[u64]) -> usize {
+    masks.iter().map(|m| m.count_ones() as usize).sum()
+}
+
+/// Calls `f(Some((k, value)))` for each nonzero AC coefficient of the
+/// blocks `masks` describes (block rows from `first` on), in order, and
+/// `f(None)` after each block.
+#[inline]
+fn for_each_ac_entry(
+    c: &Component,
+    first: usize,
+    masks: &[u64],
+    mut f: impl FnMut(Option<(u8, i16)>),
+) {
+    for (i, &m) in masks.iter().enumerate() {
+        if m != 0 {
+            let blk = &c.blocks[(first + i / c.aw) * c.bw + i % c.aw];
+            let mut m = m;
+            while m != 0 {
+                let k = m.trailing_zeros() as usize;
+                f(Some((k as u8, blk[k])));
+                m &= m - 1;
             }
-            offsets.push(entries.len() as u32);
         }
+        f(None);
     }
+}
+
+pub(crate) fn sparse_ac(c: &Component) -> SparseAc {
+    let masks = ac_masks(c, 0..c.ah);
+    let mut offsets = Vec::with_capacity(c.aw * c.ah + 1);
+    let mut entries = Vec::with_capacity(ac_count(&masks));
+    offsets.push(0u32);
+    for_each_ac_entry(c, 0, &masks, |e| match e {
+        Some(e) => entries.push(e),
+        None => offsets.push(entries.len() as u32),
+    });
     SparseAc { offsets, entries }
 }
 
@@ -784,7 +825,12 @@ mod tests {
                         blk[1 + (rnd() % 20) as usize] = -7;
                     }
                 }
-                // padding columns stay whatever; they must be ignored
+                // DC is not an AC entry, whatever its value
+                blk[0] = (rnd() % 3) as i16 - 1;
+            }
+            // padding columns hold junk; they must be ignored
+            for blk in &mut blocks[by * bw + aw..(by + 1) * bw] {
+                blk.fill(9);
             }
         }
         let c = Component {
@@ -802,6 +848,14 @@ mod tests {
             energy: false,
         };
         let s = sparse_ac(&c);
+        // Allocated at exactly the right size (no doubling slack at the
+        // encoder's peak), and the parallel build agrees.
+        assert_eq!(s.entries.capacity(), s.entries.len());
+        for threads in [2, 3, 7] {
+            let p = sparse_ac_par(&c, threads);
+            assert_eq!((&p.offsets, &p.entries), (&s.offsets, &s.entries));
+            assert_eq!(p.entries.capacity(), p.entries.len());
+        }
         for &(ss, se) in &[(1usize, 63usize), (1, 5), (6, 63), (1, 2), (3, 63)] {
             for al in 0u8..=2 {
                 let mut dense = Vec::new();

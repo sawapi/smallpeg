@@ -157,16 +157,23 @@ pub(crate) fn encode_progressive_scans(
         (0, dc0.1)
     };
 
+    // Coded size of each chosen scan (headers estimated), alongside
+    // `scans`, to size the output once: grown by doubling, it would hold up
+    // to twice the file at the encoder's peak.
+    let dc_refine_bits = order.len() as u64 + 12 * 8;
+    let mut scan_bits = vec![dc0.0.min(dc1.0) - dc_al as u64 * dc_refine_bits];
     let mut scans: Vec<ScanSpec> = vec![DcFirst {
         al: dc_al,
         freqs: dc_freqs,
     }];
     let mut refine_freqs: Vec<[[u32; 256]; 2]> = Vec::with_capacity(comps.len());
+    let mut refine_bits: Vec<[u64; 2]> = Vec::with_capacity(comps.len());
     let mut chain_al = vec![0u8; comps.len()];
     for ci in 0..comps.len() {
         let (r0, r1) = refine_costs[ci];
         let refine: [u64; 2] = [r0.0, r1.0];
         refine_freqs.push([r0.1, r1.1]);
+        refine_bits.push(refine);
         // Candidates: no split, or split the band at sp (low 1..=sp, high
         // sp+1..=63). Where the split lands matters a lot: smooth content
         // wants a tiny dense low band (1..=2) so the high band is almost
@@ -202,6 +209,9 @@ pub(crate) fn encode_progressive_scans(
         match split {
             Some(sp) => {
                 let (_, lo_s, hi_s) = split_s.iter().find(|s| s.0 == sp).unwrap();
+                let (lf, lp) = &lo_s[al as usize];
+                let (hf, hp) = &hi_s[al as usize];
+                scan_bits.extend([table_bits(lf, *lp), table_bits(hf, *hp)]);
                 scans.push(AcFirst {
                     ci,
                     ss: 1,
@@ -217,13 +227,17 @@ pub(crate) fn encode_progressive_scans(
                     freq: hi_s[al as usize].0,
                 });
             }
-            None => scans.push(AcFirst {
-                ci,
-                ss: 1,
-                se: 63,
-                al,
-                freq: full_s[al as usize].0,
-            }),
+            None => {
+                let (f, pl) = &full_s[al as usize];
+                scan_bits.push(table_bits(f, *pl));
+                scans.push(AcFirst {
+                    ci,
+                    ss: 1,
+                    se: 63,
+                    al,
+                    freq: *f,
+                });
+            }
         }
     }
     // Refinement rounds, coarse planes first; DC refinement rides along.
@@ -231,9 +245,11 @@ pub(crate) fn encode_progressive_scans(
     for level in (0..max_al).rev() {
         if level < dc_al {
             scans.push(DcRefine { al: level });
+            scan_bits.push(dc_refine_bits);
         }
         for ci in 0..comps.len() {
             if level < chain_al[ci] {
+                scan_bits.push(refine_bits[ci][level as usize]);
                 scans.push(AcRefine {
                     ci,
                     ss: 1,
@@ -332,11 +348,24 @@ pub(crate) fn encode_progressive_scans(
         }
         out
     };
+    debug_assert_eq!(scans.len(), scan_bits.len());
+    // Byte stuffing adds about one byte in 256 on noise-like data. (Not
+    // `* 101 / 100`: that overflows a 32-bit usize for files over 42 MB.)
+    let room = |bits: u64| {
+        let bytes = (bits / 8) as usize;
+        bytes + bytes / 100 + 64
+    };
     if threads > 1 {
-        for segment in crate::parallel::map(threads, &scans, |spec| write_scan(spec, Vec::new())) {
+        let jobs: Vec<_> = scans.iter().zip(&scan_bits).collect();
+        let segments = crate::parallel::map(threads, &jobs, |&(spec, &bits)| {
+            write_scan(spec, Vec::with_capacity(room(bits)))
+        });
+        out.reserve(segments.iter().map(Vec::len).sum::<usize>() + 2);
+        for segment in segments {
             out.extend_from_slice(&segment);
         }
     } else {
+        out.reserve(room(scan_bits.iter().sum()) + 2);
         for spec in &scans {
             out = write_scan(spec, out);
         }
