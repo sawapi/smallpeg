@@ -5,6 +5,13 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+- Decoding to pixels (`decode_jpeg`, `decode_cmyk`) takes less memory:
+  each component's coefficients are let go as soon as its samples are
+  made, before the output is allocated. Peak memory including the output
+  drops from 12 to 7 bytes per pixel for RGB 4:4:4, 7.5 to 4.5 for
+  4:2:0, 4 to 3 for grayscale and 16 to 9 for CMYK. The output is
+  unchanged.
+
 ## 0.17.2
 
 Encoding takes less memory. The output is byte-identical to 0.17.1 and

@@ -88,7 +88,7 @@ pub fn decode_cmyk(jpeg: &[u8]) -> Option<CmykImage> {
 /// [`decode_cmyk`] with caller-chosen [`Limits`]; `None` also when the
 /// input exceeds them.
 pub fn decode_cmyk_with(jpeg: &[u8], limits: &Limits) -> Option<CmykImage> {
-    let p = parse_and_decode(jpeg, true, limits)?;
+    let mut p = parse_and_decode(jpeg, true, limits)?;
     if p.comps.len() != 4 {
         return None;
     }
@@ -102,7 +102,7 @@ pub fn decode_cmyk_with(jpeg: &[u8], limits: &Limits) -> Option<CmykImage> {
         }
     });
     let (w, h) = (p.width as usize, p.height as usize);
-    let planes = sample_planes(&p)?;
+    let planes = sample_planes(&mut p)?;
     let mut ups: Vec<Upsampler> = (0..4).map(|i| Upsampler::new(&planes[i], &p, i)).collect();
 
     let ycck = adobe == Some(AdobeTransform::Ycck);
