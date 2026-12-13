@@ -44,11 +44,11 @@ pub fn decode_jpeg(jpeg: &[u8]) -> Option<DecodedImage> {
 /// [`decode_jpeg`] with caller-chosen [`Limits`]; `None` also when the
 /// input exceeds them.
 pub fn decode_jpeg_with(jpeg: &[u8], limits: &Limits) -> Option<DecodedImage> {
-    let p = parse_and_decode(jpeg, true, limits)?;
+    let mut p = parse_and_decode(jpeg, true, limits)?;
     let (w, h) = (p.width as usize, p.height as usize);
     match p.comps.len() {
         1 => {
-            let planes = sample_planes(&p)?;
+            let planes = sample_planes(&mut p)?;
             let mut up = Upsampler::new(&planes[0], &p, 0);
             let mut pixels = vec![0u8; w * h];
             for (y, o) in pixels.chunks_exact_mut(w).enumerate() {
@@ -68,7 +68,7 @@ pub fn decode_jpeg_with(jpeg: &[u8], limits: &Limits) -> Option<DecodedImage> {
                     Some(t) => t == 0,
                     None => p.ids == *b"RGB",
                 };
-            let planes = sample_planes(&p)?;
+            let planes = sample_planes(&mut p)?;
             let mut ups: Vec<Upsampler> =
                 (0..3).map(|i| Upsampler::new(&planes[i], &p, i)).collect();
             let mut pixels = vec![0u8; w * h * 3];
@@ -124,16 +124,21 @@ pub(crate) struct Plane {
 
 /// Inverse-DCT every component into its sample plane. `None` if a
 /// component references a quantization table the file never defined.
-pub(crate) fn sample_planes(p: &Parsed) -> Option<Vec<Plane>> {
+///
+/// Takes each component's coefficient blocks out of `p` (leaving them
+/// empty) and frees them as soon as its plane is done, so the coefficients
+/// (2 bytes per sample) are gone before the caller allocates its output.
+pub(crate) fn sample_planes(p: &mut Parsed) -> Option<Vec<Plane>> {
     let basis = idct_basis();
     let mut planes = Vec::with_capacity(p.comps.len());
-    for c in &p.comps {
+    for c in &mut p.comps {
         let qt = p.qts[c.tq as usize].as_ref()?;
+        let blocks = core::mem::take(&mut c.blocks);
         let stride = c.bw * 8;
-        let bh = c.blocks.len() / c.bw;
+        let bh = blocks.len() / c.bw;
         let mut data = vec![0u8; stride * bh * 8];
         let mut f = [0f32; 64];
-        for (bi, blk) in c.blocks.iter().enumerate() {
+        for (bi, blk) in blocks.iter().enumerate() {
             let (bx, by) = (bi % c.bw, bi / c.bw);
             let at = by * 8 * stride + bx * 8;
             if blk[1..].iter().all(|&v| v == 0) {
