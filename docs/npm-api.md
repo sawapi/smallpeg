@@ -198,6 +198,26 @@ smallpeg.terminate(); // when done
   dependencies (Vite's, for one) can break that relative URL, as it can the
   `.wasm` one; leaving the package out of pre-bundling
   (`optimizeDeps.exclude` in Vite) avoids it.
+- Bundlers that leave those URLs alone (esbuild, for one) neither bundle
+  the worker scripts nor copy the `.wasm` files, and the worker then
+  fails to start. Build the worker scripts as entry points of their own,
+  named exactly `worker-main.mjs` (and `jxl-worker-main.mjs` for
+  `"smallpeg/jxl/worker"`), without a hash, and copy
+  `web/smallpeg_wasm_bg.wasm` (and `jxl-web/smallpeg_jxl_wasm_bg.wasm`)
+  from the package. Each is looked up beside the output file that holds
+  the package code naming it: your bundle, or with code splitting
+  whichever chunk that code went into (search the output for the file
+  name). Passing where the `.wasm` files are as `wasm` (and to `init` on
+  the main thread) takes them out of that. For one page:
+
+  ```sh
+  esbuild app.js \
+    worker-main=node_modules/smallpeg/dist/worker-main.mjs \
+    jxl-worker-main=node_modules/smallpeg/dist/jxl-worker-main.mjs \
+    --bundle --format=esm --out-extension:.js=.mjs --outdir=dist
+  cp node_modules/smallpeg/web/smallpeg_wasm_bg.wasm \
+     node_modules/smallpeg/jxl-web/smallpeg_jxl_wasm_bg.wasm dist/
+  ```
 - Loaded from another origin (a CDN), the package starts its worker
   through a same-origin script that imports it, which needs that origin
   to allow CORS.
