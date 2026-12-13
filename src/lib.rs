@@ -892,13 +892,17 @@ impl Encoder {
         } else {
             qt_luma
         };
-        let mut comps = build(&qt_used, &qt_chroma);
-        if auto_hf && beta_q > 0.0 && is_gradient(&comps[0]) {
+        let first = build(&qt_used, &qt_chroma);
+        let comps = if auto_hf && beta_q > 0.0 && is_gradient(&first[0]) {
             // Gradient-dominant image: the flattened HF only wastes
-            // bits here. Rebuild with the untouched preset shape.
+            // bits here. Rebuild with the untouched preset shape, after
+            // letting go of the first build so the two are not held at once.
+            drop(first);
             qt_used = qt_luma;
-            comps = build(&qt_used, &qt_chroma);
-        }
+            build(&qt_used, &qt_chroma)
+        } else {
+            first
+        };
         let order = interleave_order(&comps, mcu_w, mcu_h);
         let (chroma_scale, freq_gamma) = self.rgb_trellis_tuning();
         encode_document(
@@ -972,11 +976,14 @@ impl Encoder {
         } else {
             qt
         };
-        let mut c = build(&qt_used);
-        if auto_hf && beta_q > 0.0 && is_gradient(&c) {
+        let first = build(&qt_used);
+        let c = if auto_hf && beta_q > 0.0 && is_gradient(&first) {
+            drop(first); // not held during the rebuild
             qt_used = qt;
-            c = build(&qt_used);
-        }
+            build(&qt_used)
+        } else {
+            first
+        };
         let order: Vec<(usize, usize)> = (0..bw * bh).map(|i| (0, i)).collect();
         encode_document(
             vec![c],

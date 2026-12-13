@@ -5,15 +5,28 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+## 0.17.2
+
+Encoding takes less memory. The output is byte-identical to 0.17.1 and
+the API is unchanged.
+
 - Encoding takes less memory at high quality: at most about 22 bytes per
-  pixel besides the input, down from 28 to 32 depending on the image
+  pixel besides the input, down from 24 to 34 depending on the image
   size (quality 100, 4:4:4, noise; one thread). The coefficient lists
   and the progressive output were grown by doubling; they are now
-  allocated at their final size, and with the `parallel` feature the
-  bands and scans no longer keep copies alongside the merged result. In
-  WebAssembly this lets a 100-megapixel image at quality 100 and full
-  color encode instead of running out of memory. The output is
-  unchanged.
+  allocated at their final size. With the `parallel` feature the bands
+  no longer keep copies alongside the merged result, and the scans add
+  at most the size of the output. In WebAssembly this lets a
+  100-megapixel image at quality 100 and full color encode instead of
+  running out of memory.
+- Images that come out as smooth gradients above quality 60 are
+  quantized a second time with another table, and both results were held
+  at once: about 36 bytes per pixel at 4:4:4 (52 for CMYK). The first is
+  now let go before the second is made, which brings them in line with
+  other images (about 20 and 28).
+- npm: the docs explain how to use `smallpeg/worker` and
+  `smallpeg/jxl/worker` with bundlers that do not handle
+  `new URL(..., import.meta.url)`, such as esbuild.
 
 ## 0.17.1
 

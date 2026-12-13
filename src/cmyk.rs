@@ -364,11 +364,14 @@ impl Encoder {
         } else {
             qt_luma
         };
-        let mut comps = build(&qt_used);
-        if auto_hf && beta_q > 0.0 && is_gradient(&comps[probe]) {
+        let first = build(&qt_used);
+        let comps = if auto_hf && beta_q > 0.0 && is_gradient(&first[probe]) {
+            drop(first); // not held during the rebuild
             qt_used = qt_luma;
-            comps = build(&qt_used);
-        }
+            build(&qt_used)
+        } else {
+            first
+        };
         drop(planes);
 
         let mut markers = self.app_markers();
