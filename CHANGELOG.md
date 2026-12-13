@@ -5,6 +5,11 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+## 0.17.2
+
+Encoding takes less memory. The output is byte-identical to 0.17.1 and
+the API is unchanged.
+
 - Encoding takes less memory at high quality: at most about 22 bytes per
   pixel besides the input, down from 28 to 32 depending on the image
   size (quality 100, 4:4:4, noise; one thread). The coefficient lists
@@ -14,6 +19,9 @@ entries before it record development that preceded publication.
   WebAssembly this lets a 100-megapixel image at quality 100 and full
   color encode instead of running out of memory. The output is
   unchanged.
+- npm: the docs explain how to use `smallpeg/worker` and
+  `smallpeg/jxl/worker` with bundlers that do not handle
+  `new URL(..., import.meta.url)`, such as esbuild.
 
 ## 0.17.1
 
