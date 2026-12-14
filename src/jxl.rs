@@ -53,8 +53,9 @@ use frame::Frame;
 /// needs about 150 to 500 MB. [`JxlOptions::limits`] bounds the frame it
 /// accepts. What the file holds besides the image (comments, application
 /// segments, data after the end) is held once more for the
-/// reconstruction data, and a result with that data, Exif or XMP is held
-/// twice for a moment at the end.
+/// reconstruction data, and a result in a container (with that data,
+/// Exif, XMP, or past level 5's limits) is held twice for a moment at
+/// the end.
 ///
 /// Experimental (the `jxl` feature): this function and its output may
 /// change in any release.
@@ -147,14 +148,32 @@ pub fn jpeg_to_jxl_with(data: &[u8], options: &JxlOptions) -> Option<JxlOutput> 
         }
     }
     let codestream = f.encode(&meta);
+    let level = codestream_level(
+        p.width.into(),
+        p.height.into(),
+        meta.icc.as_ref().map_or(0, Vec::len),
+    );
     Some(JxlOutput {
         reconstruction: jbrd.is_some(),
-        data: if meta.exif.is_none() && meta.xmp.is_none() && jbrd.is_none() {
+        data: if level == 5 && meta.exif.is_none() && meta.xmp.is_none() && jbrd.is_none() {
             codestream
         } else {
-            container(&codestream, &meta, jbrd.as_deref())?
+            container(&codestream, &meta, jbrd.as_deref(), level)?
         },
     })
+}
+
+/// The codestream level the output needs: 5 (assumed when a file does not
+/// say), or 10 above level 5's limits that a JPEG can reach, more than
+/// 2^28 pixels or an ICC profile over 4 MiB. (Level 5 also caps each side
+/// at 2^18, past what a JPEG frame can describe.) A level 10 codestream
+/// goes in a container with a `jxll` box saying so.
+fn codestream_level(width: u64, height: u64, icc_len: usize) -> u8 {
+    if width * height > 1 << 28 || icc_len > 1 << 22 {
+        10
+    } else {
+        5
+    }
 }
 
 /// What carries over from the JPEG besides the image: the color profile
@@ -229,15 +248,16 @@ impl Meta {
     }
 }
 
-/// The codestream in the JPEG XL container, with the reconstruction data
-/// and Exif and XMP boxes.
+/// The codestream in the JPEG XL container, with its level when that is
+/// not 5, the reconstruction data and Exif and XMP boxes.
 /// The file as boxes. `None` if one would not fit the 32 bits of a box's
 /// length, which the limits on the frame and on the segments rule out.
-fn container(codestream: &[u8], meta: &Meta, jbrd: Option<&[u8]>) -> Option<Vec<u8>> {
+fn container(codestream: &[u8], meta: &Meta, jbrd: Option<&[u8]>, level: u8) -> Option<Vec<u8>> {
     // At its size: growing a file this large would hold it twice.
     let boxed = |part: Option<usize>, head: usize| part.map_or(0, |n| 8 + head + n);
     let size = 12
         + 20
+        + if level == 5 { 0 } else { 9 }
         + boxed(jbrd.map(<[u8]>::len), 0)
         + boxed(meta.exif.as_ref().map(Vec::len), 4)
         + boxed(meta.xmp.as_ref().map(Vec::len), 0)
@@ -257,6 +277,9 @@ fn container(codestream: &[u8], meta: &Meta, jbrd: Option<&[u8]>) -> Option<Vec<
     };
     push_box(b"JXL ", &[&[0x0D, 0x0A, 0x87, 0x0A]]);
     push_box(b"ftyp", &[b"jxl ", &[0, 0, 0, 0], b"jxl "]);
+    if level != 5 {
+        push_box(b"jxll", &[&[level]]);
+    }
     if let Some(j) = jbrd {
         push_box(b"jbrd", &[j]);
     }
@@ -312,6 +335,94 @@ mod tests {
         }
     }
 
+    /// The file's boxes, (kind, body), checking that they tile it; `what`
+    /// names the case in a failure.
+    fn boxes<'a>(d: &'a [u8], what: &str) -> Vec<(&'a [u8], &'a [u8])> {
+        let mut boxes = Vec::new();
+        let mut at = 0;
+        while at < d.len() {
+            let len = u32::from_be_bytes(d[at..at + 4].try_into().unwrap()) as usize;
+            assert!(len >= 8 && at + len <= d.len(), "{what}");
+            boxes.push((&d[at + 4..at + 8], &d[at + 8..at + len]));
+            at += len;
+        }
+        boxes
+    }
+
+    #[test]
+    fn level_10_past_level_5_limits() {
+        assert_eq!(codestream_level(16384, 16384, 0), 5); // 2^28 pixels
+        assert_eq!(codestream_level(16384, 16385, 0), 10);
+        assert_eq!(codestream_level(65535, 4096, 0), 5);
+        assert_eq!(codestream_level(65535, 4097, 0), 10);
+        assert_eq!(codestream_level(65535, 65535, 0), 10);
+        assert_eq!(codestream_level(1, 1, 1 << 22), 5); // 4 MiB profile
+        assert_eq!(codestream_level(1, 1, (1 << 22) + 1), 10);
+    }
+
+    /// More than 2^28 pixels for real: 16400x16400 gray (2.5 GB, a few
+    /// seconds in release). Run with `cargo test --release --features jxl
+    /// -- --ignored`; libjxl's `djxl` reads the result back to the JPEG.
+    #[test]
+    #[ignore]
+    fn over_2_28_pixels_is_level_10() {
+        let n = 16400u32;
+        let gray: Vec<u8> = (0..n as usize * n as usize)
+            .map(|i| ((i % n as usize) / 64 % 200) as u8 + 20)
+            .collect();
+        let jpeg = crate::Encoder::new(80).encode_gray(&gray, n, n);
+        drop(gray);
+        let limits = Limits {
+            max_pixels: 1 << 30,
+            ..Limits::default()
+        };
+        let out = jpeg_to_jxl_with(&jpeg, &JxlOptions::default().limits(limits)).unwrap();
+        let kinds: Vec<&[u8]> = boxes(&out.data, "16400").iter().map(|b| b.0).collect();
+        assert_eq!(kinds, [&b"JXL "[..], b"ftyp", b"jxll", b"jbrd", b"jxlc"]);
+    }
+
+    /// A profile over 4 MiB takes the output to level 10: a container with
+    /// a `jxll` box right after `ftyp`, even with nothing else to box, and
+    /// before the others when there are (here reconstruction and Exif).
+    #[test]
+    fn large_profile_is_level_10() {
+        let rgb: Vec<u8> = (0..16 * 16 * 3).map(|i| (i * 7 % 251) as u8).collect();
+        for len in [1usize << 22, (1 << 22) + 1] {
+            let mut icc = vec![0u8; len];
+            icc[..4].copy_from_slice(&(len as u32).to_be_bytes());
+            icc[16..20].copy_from_slice(b"RGB ");
+            icc[36..40].copy_from_slice(b"acsp");
+            let tiff = b"II*\0\x08\0\0\0\0\0\0\0\0\0";
+            for (rec, exif) in [(false, false), (true, false), (true, true)] {
+                let mut e = crate::Encoder::new(85).icc_profile(&icc);
+                if exif {
+                    e = e.exif(tiff);
+                }
+                let jpeg = e.encode_rgb(&rgb, 16, 16);
+                let options = JxlOptions::default().reconstruction(rec);
+                let out = jpeg_to_jxl_with(&jpeg, &options).unwrap();
+                assert_eq!(out.reconstruction, rec);
+                let what = format!("{len} {rec} {exif}");
+                let level_10 = len > 1 << 22;
+                if !level_10 && !rec {
+                    assert_eq!(out.data[..2], [0xFF, 0x0A], "{what}: a bare codestream");
+                    continue;
+                }
+                let boxes = boxes(&out.data, &what);
+                let kinds: Vec<&[u8]> = boxes.iter().map(|b| b.0).collect();
+                let mut want: Vec<&[u8]> = vec![b"JXL ", b"ftyp"];
+                want.extend(level_10.then_some(&b"jxll"[..]));
+                want.extend(rec.then_some(&b"jbrd"[..]));
+                want.extend(exif.then_some(&b"Exif"[..]));
+                want.push(b"jxlc");
+                assert_eq!(kinds, want, "{what}");
+                if level_10 {
+                    assert_eq!(boxes[2].1, [10], "{what}");
+                }
+            }
+        }
+    }
+
     /// Every way the boxes combine: the file is its boxes end to end, in
     /// order, each with what it should hold. (In a debug build `container`
     /// also checks the size it reserved.)
@@ -340,14 +451,7 @@ mod tests {
                 assert_eq!(d[..2], [0xFF, 0x0A], "a bare codestream");
                 continue;
             }
-            let mut boxes = Vec::new();
-            let mut at = 0;
-            while at < d.len() {
-                let len = u32::from_be_bytes(d[at..at + 4].try_into().unwrap()) as usize;
-                assert!(len >= 8 && at + len <= d.len(), "{exif} {xmp} {rec}");
-                boxes.push((&d[at + 4..at + 8], &d[at + 8..at + len]));
-                at += len;
-            }
+            let boxes = boxes(d, &format!("{exif} {xmp} {rec}"));
             let kinds: Vec<&[u8]> = boxes.iter().map(|b| b.0).collect();
             let mut want: Vec<&[u8]> = vec![b"JXL ", b"ftyp"];
             want.extend(rec.then_some(&b"jbrd"[..]));

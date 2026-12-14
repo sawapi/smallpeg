@@ -11,6 +11,11 @@ entries before it record development that preceded publication.
   drops from 12 to 7 bytes per pixel for RGB 4:4:4, 7.5 to 4.5 for
   4:2:0, 4 to 3 for grayscale and 16 to 9 for CMYK. The output is
   unchanged.
+- JPEG XL: output past the limits of level 5, more than 2^28 pixels
+  (possible with `Limits::max_pixels` raised) or a color profile over
+  4 MiB, now says it is level 10 with a `jxll` box, and so always comes
+  in a container. Before, such files claimed level 5 by saying nothing.
+  Other output is unchanged.
 
 ## 0.17.2
 
