@@ -807,11 +807,6 @@ fn decode_scan(
     dc_tables: &[Option<DecHuff>; 4],
     ac_tables: &[Option<DecHuff>; 4],
 ) -> Option<usize> {
-    // Interleaved scans must cover all frame components (subset-interleaved
-    // scans are legal but vanishingly rare; refuse rather than mis-decode).
-    if ns > 1 && ns != comps.len() {
-        return None;
-    }
     if al > 13 {
         return None;
     }
@@ -1329,6 +1324,132 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The crate's 4:2:0 output with its first scan, which codes all
+    /// three components (the whole image if baseline won, the DC if
+    /// progressive did), split in two: luma alone, then both chroma
+    /// components interleaved. Interleaved scans take the frame's MCUs even
+    /// when they hold only some of the components.
+    fn subset_scans(w: u32, h: u32) -> (Vec<u8>, Vec<u8>) {
+        use crate::huffman::{BitWriter, build_huff_table, emit_dht};
+        use crate::symbols::category;
+        let j = Encoder::new(85)
+            .sampling(Sampling::S420)
+            .encode_rgb(&test_rgb(w, h), w, h);
+        let p = parse_and_decode(&j, false, &Limits::default()).unwrap();
+        let len = |at: usize| u16::from_be_bytes([j[at + 2], j[at + 3]]) as usize;
+        let mut sos = 2;
+        while j[sos + 1] != 0xDA {
+            sos += 2 + len(sos);
+        }
+        let hdr = sos + 2 + len(sos);
+        let (ns, se, ahal) = (j[sos + 4], j[hdr - 2], j[hdr - 1]);
+        assert!(ns == 3 && j[hdr - 3] == 0 && ahal >> 4 == 0 && (se == 0 || se == 63));
+        let (al, ac) = (ahal & 15, se == 63);
+        let mut end = hdr;
+        while j[end] != 0xFF || j[end + 1] == 0 {
+            end += 1;
+        }
+
+        // Each block's symbols: (table 0 DC / 1 AC, symbol, extra bits).
+        let syms =
+            |ci: usize, bi: usize, pred: &mut [i32; 3], f: &mut dyn FnMut(usize, u8, u16)| {
+                let blk = &p.comps[ci].blocks[bi];
+                let mut put = |t: usize, run: u8, v: i32| {
+                    let n = category(v);
+                    f(
+                        t,
+                        run << 4 | n,
+                        (if v < 0 { v - 1 } else { v } & ((1 << n) - 1)) as u16,
+                    );
+                };
+                let dc = (blk[0] >> al) as i32;
+                put(0, 0, dc - pred[ci]);
+                pred[ci] = dc;
+                if ac {
+                    let mut run = 0;
+                    for &v in &blk[1..] {
+                        if v == 0 {
+                            run += 1;
+                            continue;
+                        }
+                        for _ in 0..run / 16 {
+                            put(1, 15, 0); // ZRL
+                        }
+                        put(1, run % 16, v as i32);
+                        run = 0;
+                    }
+                    if run > 0 {
+                        put(1, 0, 0); // EOB
+                    }
+                }
+            };
+        // The two scans' blocks in coding order: (component, block).
+        let luma = &p.comps[0];
+        let first: Vec<(usize, usize)> = (0..luma.aw * luma.ah)
+            .map(|u| (0, u / luma.aw * luma.bw + u % luma.aw))
+            .collect();
+        let second: Vec<(usize, usize)> = (0..p.mcu_w * p.mcu_h)
+            .flat_map(|u| [(1, u), (2, u)])
+            .collect();
+        let mut freq = [[0u32; 256]; 2];
+        for blocks in [&first, &second] {
+            let mut pred = [0; 3];
+            for &(ci, bi) in blocks.iter() {
+                syms(ci, bi, &mut pred, &mut |t, sym, _| {
+                    freq[t][sym as usize] += 1
+                });
+            }
+        }
+        freq[1][0] += 1; // never empty, though the DC scans have no AC
+        let t = freq.map(|f| build_huff_table(&f));
+        let mut o = j[..sos].to_vec();
+        emit_dht(&mut o, 0, 0, &t[0]);
+        if ac {
+            emit_dht(&mut o, 1, 0, &t[1]);
+        }
+        for (blocks, ids) in [(&first, &[0][..]), (&second, &[1, 2])] {
+            o.extend([0xFF, 0xDA, 0, 6 + 2 * ids.len() as u8, ids.len() as u8]);
+            for &i in ids {
+                o.extend([p.ids[i], 0x00]);
+            }
+            o.extend([0, se, al]);
+            let mut bw = BitWriter::new(o);
+            let mut pred = [0; 3];
+            for &(ci, bi) in blocks.iter() {
+                syms(ci, bi, &mut pred, &mut |tb, sym, bits| {
+                    let (code, n) = t[tb].codes[sym as usize];
+                    bw.put(code, n);
+                    bw.put(bits, sym & 15);
+                });
+            }
+            bw.flush();
+            o = bw.out;
+        }
+        o.extend_from_slice(&j[end..]);
+        (j, o)
+    }
+
+    #[test]
+    fn subset_interleaved_scans_decode() {
+        let mut kinds = [false; 2];
+        for &(w, h) in &[(64u32, 64u32), (63, 61), (17, 130), (300, 200)] {
+            let (j, s) = subset_scans(w, h);
+            kinds[crate::jpeg_info(&j).unwrap().progressive as usize] = true;
+            assert_ne!(j, s);
+            let px = |d: &[u8]| crate::decode_jpeg(d).unwrap().pixels;
+            assert_eq!(px(&j), px(&s), "{w}x{h}");
+            let o = optimize_jpeg(&s).unwrap();
+            assert_eq!(px(&o), px(&s), "{w}x{h}");
+            #[cfg(feature = "jxl")]
+            assert!(crate::jpeg_to_jxl(&s).unwrap().reconstruction);
+        }
+        assert_eq!(
+            kinds,
+            [true, true],
+            "both a baseline and a progressive case"
+        );
     }
 
     /// `j` with a segment `marker` + `payload` inserted at byte `at`.
