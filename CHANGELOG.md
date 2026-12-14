@@ -16,6 +16,10 @@ entries before it record development that preceded publication.
   4 MiB, now says it is level 10 with a `jxll` box, and so always comes
   in a container. Before, such files claimed level 5 by saying nothing.
   Other output is unchanged.
+- Files with a scan that interleaves only some of the components (for
+  example the luma DC alone, then both chroma DCs together) are now read
+  by every function, where before they were refused. Some encoders write
+  these with a non-default scan script.
 
 ## 0.17.2
 
