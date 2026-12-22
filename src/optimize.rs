@@ -76,11 +76,15 @@ pub fn optimize_jpeg_baseline_with(data: &[u8], limits: &Limits) -> Option<Vec<u
 ///
 /// Memory is decided by the frame header alone: a file of a few hundred
 /// bytes can declare a frame of hundreds of millions of pixels, and
-/// decoding it costs about 3 bytes of coefficients and samples per pixel
-/// and component plus the output, whatever the file size — up to about
-/// 1.2 GB for a 100-megapixel color frame, 1.6 GB for CMYK. The defaults
-/// bound that; callers that know their budget should set `max_pixels` to
-/// it (and can check [`jpeg_info`] first).
+/// decoding it to pixels costs up to about 7 bytes per pixel for color
+/// and 9 for CMYK, output included, whatever the file size: 0.7 GB and
+/// 0.9 GB for a 100-megapixel frame. Re-coding ([`optimize_jpeg_with`],
+/// [`upright_jpeg_with`](crate::upright_jpeg_with)) also depends on the
+/// content and can take more: about 22 bytes per pixel for color and 29
+/// for CMYK, result included, measured on noise at quality 100 without
+/// chroma subsampling. The defaults bound the pixel count; callers that
+/// know their budget should set `max_pixels` to it (and can check
+/// [`jpeg_info`] first).
 ///
 /// ```
 /// let limits = smallpeg::Limits::default();
