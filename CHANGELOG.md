@@ -5,6 +5,11 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+## 0.17.3
+
+Decoding takes less memory, and files with partly interleaved scans are
+now read. The API is unchanged.
+
 - Decoding to pixels (`decode_jpeg`, `decode_cmyk`) takes less memory:
   each component's coefficients are let go as soon as its samples are
   made, before the output is allocated. Peak memory including the output
@@ -20,6 +25,9 @@ entries before it record development that preceded publication.
   example the luma DC alone, then both chroma DCs together) are now read
   by every function, where before they were refused. Some encoders write
   these with a non-default scan script.
+- The documentation of `Limits` gives the new memory figures for
+  decoding, and separate ones for `optimize_jpeg` and `upright_jpeg`,
+  which take more than decoding does.
 
 ## 0.17.2
 
