@@ -1,7 +1,7 @@
 // What the worker entry points share: checking the options, starting the
 // worker script, and wiring it to the protocol. Not an entry point.
 
-import { connectFns, type InWorker, type Port } from "./protocol.mjs";
+import { connectFns, transferables, type InWorker, type Port } from "./protocol.mjs";
 
 /** Options for `createWorker`. */
 export interface WorkerOptions {
@@ -85,34 +85,119 @@ export function startWorker<A>(
       new TypeError("smallpeg: wasm must be a URL, an ArrayBuffer, a Uint8Array or a WebAssembly.Module"),
     );
   }
-  let worker: Started;
-  try {
-    worker = spawn() as Started;
-  } catch (e) {
-    // A worker script must come from the page's origin. Loaded from
-    // another one (a CDN), start a same-origin worker that imports it;
-    // module imports may cross origins (with CORS).
+  // A worker script must come from the page's origin. Loaded from another
+  // one (a CDN), start a same-origin worker that imports it; module
+  // imports may cross origins (with CORS). Whether that is needed cannot
+  // be told beforehand (bundlers put the script where they like), so the
+  // direct way is tried first. Some browsers throw where it is not
+  // allowed; others report an error on the worker, before it said anything.
+  const throughBlob = (): Started => {
+    // Not a literal in `new URL`: bundlers would copy the file unbundled.
+    const href = new URL(script, import.meta.url).href;
+    const blob = new Blob([`import ${JSON.stringify(href)};`], { type: "text/javascript" });
+    const url = URL.createObjectURL(blob);
     try {
-      // Not a literal in `new URL`: bundlers would copy the file unbundled.
-      const href = new URL(script, import.meta.url).href;
-      const blob = new Blob([`import ${JSON.stringify(href)};`], { type: "text/javascript" });
-      const url = URL.createObjectURL(blob);
-      try {
-        worker = new Worker(url, { type: "module" }) as unknown as Started;
-      } finally {
-        // The worker has its own reference to the script once created.
-        setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      return new Worker(url, { type: "module" }) as unknown as Started;
+    } finally {
+      // The worker has its own reference to the script once created.
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    }
+  };
+  let worker: Started;
+  let direct = true;
+  let heard = false; // the worker has answered: it runs
+  let over = false; // terminated by the caller
+  let reason = ""; // what the first error said, if anything
+  // Until it answers, what a second worker would need again: the init
+  // message, and the calls, copied when made as postMessage would.
+  let opened = false;
+  let init: { wasm: unknown } | undefined;
+  let held: { id: number; args: unknown[] }[] = [];
+  const port: Port = {
+    onmessage: null,
+    onmessageerror: null,
+    postMessage(message, transfer) {
+      if (!opened) {
+        opened = true;
+        const { wasm } = message as { wasm: unknown };
+        try {
+          worker.postMessage(message, []); // not moved: it may be sent again
+          // The caller may change its bytes meanwhile.
+          const copy =
+            wasm instanceof ArrayBuffer ? wasm.slice(0) : wasm instanceof Uint8Array ? new Uint8Array(wasm) : wasm;
+          if (direct) init = { ...(message as object), wasm: copy };
+        } catch (e) {
+          stop(); // it cannot be opened, here or in a second worker
+          throw e;
+        }
+      } else if (heard) {
+        worker.postMessage(message, transfer);
+      } else {
+        held.push(structuredClone(message, { transfer }) as { id: number; args: unknown[] });
       }
+    },
+  };
+  const attach = (w: Started): void => {
+    worker = w;
+    w.onmessage = (e) => {
+      if (!heard) {
+        heard = true;
+        init = undefined;
+        const calls = held;
+        held = [];
+        for (const m of calls) {
+          try {
+            w.postMessage(m, [...new Set(m.args.flatMap(transferables))]);
+          } catch (x) {
+            // Out of memory, say. That call fails; the others go on.
+            const error = { name: "Error", message: `smallpeg: a call could not be sent: ${String(x)}` };
+            port.onmessage?.({ data: { type: "error", id: m.id, error } });
+          }
+        }
+      }
+      port.onmessage?.(e);
+    };
+    w.onmessageerror = (e) => port.onmessageerror?.(e);
+    w.onerror = (e) => {
+      e.preventDefault();
+      if (over) return;
+      // The second worker may fail without a word where the first gave one.
+      reason = e.message || reason;
+      const error = new Error("smallpeg: the worker failed" + (reason ? `: ${reason}` : " to start"));
+      if (direct && !heard) {
+        direct = false;
+        w.onmessage = w.onmessageerror = null;
+        w.onerror = (late) => late.preventDefault();
+        w.terminate();
+        try {
+          attach(throughBlob());
+          worker.postMessage(init, []);
+          return;
+        } catch {
+          // the first reason is the one to give
+        }
+      }
+      held = [];
+      c.fail(error);
+    };
+  };
+  try {
+    attach(spawn() as Started);
+  } catch (e) {
+    direct = false;
+    try {
+      attach(throughBlob());
     } catch {
       return failed(
         new Error("smallpeg: the worker failed to start" + (e instanceof Error ? `: ${e.message}` : "")),
       );
     }
   }
-  const c = connectFns<A>(worker, source.value, () => worker.terminate(), fns, prepare);
-  worker.onerror = (e) => {
-    e.preventDefault();
-    c.fail(new Error("smallpeg: the worker failed" + (e.message ? `: ${e.message}` : " to start")));
+  const stop = (): void => {
+    over = true;
+    held = [];
+    worker.terminate();
   };
+  const c = connectFns<A>(port, source.value, stop, fns, prepare);
   return c.api;
 }

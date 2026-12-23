@@ -439,20 +439,154 @@ export async function testWorkerEntries(cases) {
       if (fns.includes("toJxl")) {
         // What createWorker() itself sends for a JPEG over the limit.
         const posted = [];
+        let worker;
         globalThis.Worker = class {
+          constructor() {
+            worker = this;
+          }
           postMessage(m) {
             posted.push(m);
           }
           terminate() {}
         };
         const client = createWorker();
+        worker.onmessage({ data: { type: "ready" } });
         client.toJxl(new Uint8Array(MAX_JXL_INPUT + 1)).catch(() => {});
         client.terminate();
         assert.deepEqual(posted.map((m) => m.type), ["init", "call"]);
         assert.equal(posted[1].args[0].length, 0, "not copied to the worker");
       }
-      // From another origin the first start throws: a same-origin script
-      // that imports the same file is started instead.
+      // In other browsers a script from another origin (a CDN) does not
+      // throw: the worker reports an error later. It is replaced by the
+      // same-origin script, which gets everything sent so far.
+      {
+        const workers = [];
+        globalThis.setTimeout = () => 0; // the revoke of the script's URL
+        globalThis.Worker = class {
+          posted = [];
+          terminated = false;
+          constructor(url, options) {
+            this.url = url;
+            assert.deepEqual(options, { type: "module" });
+            workers.push(this);
+          }
+          postMessage(m, transfer) {
+            this.posted.push(structuredClone(m, { transfer }));
+          }
+          terminate() {
+            this.terminated = true;
+          }
+        };
+        const failure = { message: "", preventDefault() {} };
+        const client = createWorker({ wasm: new Uint8Array([1, 2, 3]).subarray(1) });
+        const arg = new Uint8Array([7, 8, 9]);
+        const answer = client[fns[0]](arg);
+        await assert.rejects(client[fns[0]](() => {}), /^TypeError: smallpeg: arguments must be structured-cloneable$/);
+        arg.fill(0); // the call had its copy
+        workers[0].onerror(failure);
+        assert.equal(workers.length, 2, `${entry}: started again`);
+        assert.ok(workers[0].terminated);
+        const [, second] = workers;
+        assert.equal(await (await fetch(second.url)).text(), `import ${JSON.stringify(started[0][0].href)};`);
+        assert.deepEqual(second.posted, [{ type: "init", wasm: new Uint8Array([2, 3]) }]);
+        second.onmessage({ data: { type: "ready" } });
+        await client.ready;
+        const [, sent] = second.posted;
+        assert.deepEqual(sent.args, [new Uint8Array([7, 8, 9])]);
+        second.onmessage({ data: { type: "result", id: sent.id, value: "done" } });
+        assert.equal(await answer, "done");
+        // Once it has answered, an error is final.
+        const last = client[fns[0]](arg);
+        assert.equal(second.posted.length, 3, "sent straight away now");
+        second.onerror({ ...failure, message: "boom" });
+        await assert.rejects(last, /^Error: smallpeg: the worker failed: boom$/);
+        client.terminate();
+        assert.ok(second.terminated);
+
+        // So is one of a first worker that has answered: starting again
+        // would lose or repeat calls.
+        workers.length = 0;
+        const answered = createWorker();
+        workers[0].onmessage({ data: { type: "ready" } });
+        workers[0].onerror(failure);
+        await assert.rejects(answered[fns[0]](arg), /^Error: smallpeg: the worker failed to start$/);
+        assert.equal(workers.length, 1);
+
+        // Calls held go out in order, once, two arguments sharing a buffer
+        // included. One that cannot be sent fails alone.
+        workers.length = 0;
+        const busy = createWorker();
+        const results = [1, 2, 3].map((n) => busy[fns[0]](new Uint8Array([n]), n));
+        const shared = new Uint8Array([4]);
+        results.push(busy[fns[0]](shared, shared));
+        const [w] = workers;
+        const post = w.postMessage;
+        w.postMessage = function (m, transfer) {
+          if (m.args?.[1] === 2) throw new Error("no memory");
+          post.call(this, m, transfer);
+        };
+        w.onmessage({ data: { type: "ready" } });
+        await busy.ready;
+        await assert.rejects(results[1], /^Error: smallpeg: a call could not be sent: Error: no memory$/);
+        w.onmessage({ data: { type: "failed", error: { name: "Error", message: "over" } } });
+        for (const k of [0, 2, 3]) await assert.rejects(results[k], /^Error: over$/);
+        assert.deepEqual(w.posted.slice(1).map((m) => m.args[0][0]), [1, 3, 4]);
+
+        // A second worker that fails too is the end; the reason is the
+        // last one given. The first worker's later errors are silent.
+        workers.length = 0;
+        let silenced = 0;
+        const loud = (message) => ({ message, preventDefault: () => silenced++ });
+        const both = createWorker();
+        workers[0].onerror(loud("why"));
+        workers[0].onerror(loud("late"));
+        workers[1].onerror(loud(""));
+        await assert.rejects(both.ready, /^Error: smallpeg: the worker failed: why$/);
+        assert.equal(silenced, 3);
+        assert.equal(workers.length, 2);
+
+        // The bytes given are sent again as they were.
+        workers.length = 0;
+        const bytes = new Uint8Array([1, 2, 3]);
+        for (const wasm of [bytes, bytes.buffer]) createWorker({ wasm });
+        bytes.fill(0);
+        for (const first of workers.slice(0, 2)) first.onerror(failure);
+        assert.deepEqual(workers.slice(2).map((v) => [...new Uint8Array(v.posted[0].wasm)]), [[1, 2, 3], [1, 2, 3]]);
+
+        // Nothing starts again after terminate(), or when the init message
+        // cannot be sent.
+        workers.length = 0;
+        createWorker().terminate();
+        workers[0].onerror(failure);
+        const gone = new ArrayBuffer(8);
+        structuredClone(gone, { transfer: [gone] });
+        await assert.rejects(createWorker({ wasm: gone }).ready, TypeError);
+        workers[1].onerror(failure);
+        assert.equal(workers.length, 2);
+        assert.ok(workers.every((v) => v.terminated));
+
+        // A message that cannot be read fails everything.
+        const garbled = createWorker();
+        workers[2].onmessageerror();
+        await assert.rejects(garbled.ready, /^Error: smallpeg: a message from the worker could not be read$/);
+
+        // Where the first start throws, its replacement is the last try too.
+        workers.length = 0;
+        const Quiet = globalThis.Worker;
+        globalThis.Worker = class extends Quiet {
+          constructor(url, options) {
+            if (url instanceof URL) throw new Error("SecurityError");
+            super(url, options);
+          }
+        };
+        const thrown = createWorker();
+        workers[0].onerror(failure);
+        await assert.rejects(thrown.ready, /^Error: smallpeg: the worker failed to start$/);
+        assert.equal(workers.length, 1);
+        globalThis.setTimeout = real.setTimeout;
+      }
+      // Where the first start throws, the same-origin script is started
+      // at once.
       const imported = [];
       globalThis.setTimeout = () => 0; // the revoke of the script's URL
       globalThis.Worker = class {

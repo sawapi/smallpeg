@@ -124,6 +124,7 @@ mod huffman;
 #[cfg(feature = "jxl")]
 mod jxl;
 mod meta;
+mod mpf;
 mod optimize;
 mod parallel;
 mod progressive;

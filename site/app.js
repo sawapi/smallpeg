@@ -78,7 +78,8 @@ let jxlShown = false;
 }
 
 // ---- input --------------------------------------------------------------
-// file: { name, bytes, isJpeg, url, rgba, width, height }
+// file: { name, bytes, isJpeg, url, rgba, width, height }; rgba is null
+// when the browser cannot give the pixels of an image this large
 let file = null;
 
 async function takeFile(f) {
@@ -144,6 +145,8 @@ addEventListener("drop", (e) => {
 // dulls its most saturated colors. So read it in Display P3 where the
 // browser can, and keep that when some color is outside sRGB (the worker
 // then attaches a Display P3 profile); otherwise read it in sRGB as before.
+// null when the image is larger than the browser's canvas can be: such a
+// canvas draws nothing and reads as transparent, without an error.
 function pixels(bmp) {
   const read = (colorSpace) => {
     const cv = document.createElement("canvas");
@@ -151,6 +154,11 @@ function pixels(bmp) {
     cv.height = bmp.height;
     const cx = cv.getContext("2d", { colorSpace, willReadFrequently: true });
     if (!cx || (cx.getContextAttributes?.().colorSpace ?? "srgb") !== colorSpace) return null;
+    // Does the far corner hold what is drawn there?
+    const corner = [bmp.width - 1, bmp.height - 1, 1, 1];
+    cx.fillRect(...corner);
+    if (cx.getImageData(...corner).data[3] !== 255) return null;
+    cx.clearRect(...corner);
     cx.drawImage(bmp, 0, 0);
     const data = cx.getImageData(0, 0, bmp.width, bmp.height, { colorSpace }).data;
     cv.width = cv.height = 0; // free the canvas now, not at garbage collection
@@ -162,7 +170,11 @@ function pixels(bmp) {
   } catch {}
   if (wide && outsideSrgb(wide)) return { rgba: wide.buffer, p3: true };
   wide = null;
-  return { rgba: read("srgb").buffer, p3: false };
+  let srgb = null;
+  try {
+    srgb = read("srgb");
+  } catch {} // no memory for that many pixels
+  return { rgba: srgb && srgb.buffer, p3: false };
 }
 
 // ---- settings -----------------------------------------------------------
@@ -207,6 +219,12 @@ function run() {
     running = null;
     restart();
   }
+  const s = settings();
+  // Lossless and JPEG XL work on the file itself, not on its pixels.
+  if (!file.rgba && !s.lossless && !s.jxl) {
+    showError(file.name, "This image is too large for this browser to re-encode." + (file.isJpeg && file.width * file.height <= 100e6 ? " Lossless works for it." : ""));
+    return;
+  }
   $("workName").textContent = file.name;
   setState("working");
   if (engineFailed) restart();
@@ -216,7 +234,6 @@ function run() {
   }
   const id = ++jobId;
   const t0 = performance.now();
-  const s = settings();
   running = {
     id, name: file.name, size: file.bytes.byteLength, s,
     timer: setInterval(() => ($("elapsed").textContent = ((performance.now() - t0) / 1000).toFixed(1)), 100),

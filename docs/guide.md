@@ -67,6 +67,10 @@ last partial row or column (up to 15 pixels in most files) is cut off: a
 5712 x 4284 photo with orientation 6 comes out 4272 x 5712. An image
 smaller than one MCU on such an axis returns `None`.
 
+Turning drops anything after the end of the image, such as the HDR gain
+map or video some phones append, since it would no longer match. Keep the
+original if you need it.
+
 Decoders return pixels as stored. To turn decoded pixels instead:
 
 ```rust
@@ -80,8 +84,9 @@ if let (Some(info), Some(img)) = (smallpeg::jpeg_info(&jpeg), smallpeg::decode_j
 ## Optimizing an existing JPEG
 
 `optimize_jpeg` re-codes a baseline or progressive JPEG with bit-identical
-pixels, keeping its quantization tables, sampling and metadata. An already
-optimized file can come out larger, so compare lengths.
+pixels, keeping its quantization tables, sampling, metadata and anything
+after the end of the image, such as the HDR gain map or video some phones
+append. An already optimized file can come out larger, so compare lengths.
 
 ```rust
 if let Some(opt) = smallpeg::optimize_jpeg(&input) {
