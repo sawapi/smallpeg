@@ -16,12 +16,13 @@ entries before it record development that preceded publication.
   components, each in a scan of its own, came out as files that other
   decoders refuse; and progressive files that stop before the last scans
   could look different, as decoders may smooth those.
-- `strip_metadata` removes the thumbnail a JFIF header can hold.
+- `strip_metadata` removes the thumbnail a JFIF header can hold, and
+  anything after the fields of an Adobe segment.
 - npm: `createWorker` works in Safari and Firefox too when the package is
   loaded as it is, unbundled, from another origin (a CDN).
-- JPEG XL: a color profile that is damaged or for another kind of image (a
-  grayscale profile in a color JPEG, for example), and an empty Exif
-  segment, now stay in the reconstruction data only. Some software could
+- JPEG XL: a color profile that is damaged, for another kind of image (a
+  grayscale profile in a color JPEG, for example) or of a kind some
+  decoders cannot use, and an empty Exif segment, now stay in the reconstruction data only. Some software could
   not open the result, or showed it in gray.
 - npm: `toJxl` of `smallpeg/jxl/worker` no longer copies a JPEG over the
   512 MB limit to the worker only to refuse it there. The answer is the

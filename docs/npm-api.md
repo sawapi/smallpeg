@@ -229,7 +229,8 @@ smallpeg.terminate(); // when done
   ```
 - Loaded from another origin (a CDN), the package starts its worker
   through a same-origin script that imports it, which needs that origin
-  to allow CORS.
+  to allow CORS and, on a page with a content security policy,
+  `worker-src` to allow `blob:`.
 - `createWorker` throws a `TypeError` where Web Workers are not available,
   such as in Node.
 - A call that traps inside the wasm (running out of memory on a very
@@ -267,8 +268,9 @@ baseline and progressive. The JPEG's coefficients are
 stored as they are, so the image is the same; a photo's file comes out
 about 10% smaller. The color profile, Exif and XMP carry over
 (`stripMetadata` first removes Exif and XMP). A color profile that is
-damaged or for another kind of image stays only in the reconstruction
-data, as some decoders would refuse the file for it.
+damaged, for another kind of image or of a kind some decoders cannot use
+stays only in the reconstruction data, as they would refuse the file for
+it.
 
 - `reconstruction` (option, default true): include what a decoder needs
   to rebuild the JPEG file itself. A few hundred bytes for most files,

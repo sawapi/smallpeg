@@ -27,7 +27,8 @@ function engineLost(why) {
   $("engine").textContent = msg;
   if (pendingRun) {
     pendingRun = false;
-    showError(file.name, msg);
+    // (Null after "Try another".)
+    if (file) showError(file.name, msg);
   }
 }
 function spawn() {
