@@ -500,8 +500,8 @@ export async function testWorkerEntries(cases) {
         assert.equal(second.posted.length, 3, "sent straight away now");
         second.onerror({ ...failure, message: "boom" });
         await assert.rejects(last, /^Error: smallpeg: the worker failed: boom$/);
+        assert.ok(second.terminated, "a failed worker does not stay");
         client.terminate();
-        assert.ok(second.terminated);
 
         // So is one of a first worker that has answered: starting again
         // would lose or repeat calls.
@@ -544,6 +544,36 @@ export async function testWorkerEntries(cases) {
         await assert.rejects(both.ready, /^Error: smallpeg: the worker failed: why$/);
         assert.equal(silenced, 3);
         assert.equal(workers.length, 2);
+        assert.ok(workers[1].terminated);
+
+        // A message the first worker still had on its way is ignored: the
+        // calls held are for the second.
+        workers.length = 0;
+        const late = createWorker();
+        const waiting = late[fns[0]](arg);
+        const [before] = workers;
+        before.onerror(loud("first"));
+        before.onmessage?.({ data: { type: "ready" } });
+        assert.equal(before.posted.length, 1);
+        workers[1].onmessage({ data: { type: "ready" } });
+        assert.equal(workers[1].posted.length, 2);
+        // Of two reasons the last is given.
+        workers[1].onerror(loud("second"));
+        await assert.rejects(waiting, /^Error: smallpeg: the worker failed: second$/);
+
+        // A second worker that cannot be sent the init message is stopped.
+        workers.length = 0;
+        const refused = createWorker();
+        const Usual = globalThis.Worker;
+        globalThis.Worker = class extends Usual {
+          postMessage() {
+            throw new Error("no memory");
+          }
+        };
+        workers[0].onerror(loud("why"));
+        globalThis.Worker = Usual;
+        await assert.rejects(refused.ready, /^Error: smallpeg: the worker failed: why$/);
+        assert.deepEqual(workers.map((v) => v.terminated), [true, true]);
 
         // The bytes given are sent again as they were.
         workers.length = 0;

@@ -34,9 +34,9 @@ use frame::Frame;
 /// [`JxlOptions::reconstruction`] what that costs and when it is left
 /// out. The color profile, Exif and XMP carry over either way
 /// ([`strip_metadata`](crate::strip_metadata) first removes them), except
-/// a profile that is damaged or for another kind of image: some decoders
-/// would refuse the file for it, where they ignore it in a JPEG. Only the
-/// reconstruction data has that.
+/// a profile that is damaged, for another kind of image or of a kind some
+/// decoders cannot use: they would refuse the file for it, where they
+/// ignore it in a JPEG. Only the reconstruction data has that.
 ///
 /// ```
 /// # let rgb = [128u8; 16 * 16 * 3];
@@ -94,7 +94,8 @@ pub struct JxlOptions {
     pub limits: Limits,
     /// Include what a decoder needs to write the original JPEG file back
     /// byte for byte. Default true. Without it the image is the same, but
-    /// the file it came from is gone for good.
+    /// the file it came from is gone for good, and so is a color profile
+    /// that [`jpeg_to_jxl`] does not use.
     ///
     /// For most files it is a few hundred bytes. It also holds, as they
     /// are, the parts of the file that are neither image nor color
@@ -220,8 +221,8 @@ impl Meta {
         }
         icc_parts.sort_by_key(|&(seq, _, _)| seq);
         // Only a whole profile: chunks numbered 1 to n, each once, all
-        // saying n, and a profile that describes the image. Viewers of the
-        // JPEG ignore anything else, and so does the output (sRGB); the
+        // saying n, and a profile that describes the image. Most viewers of
+        // the JPEG ignore anything else, and so does the output (sRGB); the
         // reconstruction data still has it.
         let n = icc_parts.len();
         let whole = n > 0

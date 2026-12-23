@@ -178,6 +178,7 @@ export function startWorker<A>(
         }
       }
       held = [];
+      worker.terminate(); // nothing uses it any more
       c.fail(error);
     };
   };
