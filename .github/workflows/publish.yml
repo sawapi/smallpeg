@@ -94,7 +94,9 @@ jobs:
           exit $status
 
       - name: Test the crate
-        run: cargo test --release
+        run: |
+          cargo test --release
+          cargo test --release --features parallel,jxl
 
       - name: Check the crate package
         run: |
