@@ -284,7 +284,7 @@ function finish(res) {
   const describe = (w, h) => {
     const how = job.s.jxl ? "JPEG XL" + (res.restorable ? ", original restorable" : ", original not restorable") : job.s.lossless ? "lossless" : `quality ${job.s.quality}, ${job.s.fullChroma ? "4:4:4" : "4:2:0"}`;
     const dims = w === src.width ? `${src.width}×${src.height}` : `${src.width}×${src.height} → ${w}×${h}`;
-    $("meta").textContent = `${dims} · ${how} · ${(res.ms / 1000).toFixed(2)} s`;
+    $("meta").textContent = `${dims} · ${how} · ${(res.ms / 1000).toFixed(2)}\u00a0s`;
   };
   $("meta").textContent = "";
   $("cmpOutName").textContent = job.s.jxl ? "JPEG XL" : "smallpeg";
