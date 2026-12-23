@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { MessageChannel } from "node:worker_threads";
 import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
-import { connect, connectFns, jxlNames, names, serve, serveFns } from "./dist/protocol.mjs";
+import { connect, connectFns, jxlArgs, jxlNames, MAX_JXL_INPUT, names, serve, serveFns } from "./dist/protocol.mjs";
 
 function message(f) {
   try {
@@ -323,6 +323,7 @@ export async function testJxlWorker(jxlWeb, web) {
         port2.close();
       },
       jxlNames,
+      jxlArgs,
     );
   }
   const jpeg = web.encode({ data: new Uint8Array(40 * 30 * 3).map((_, i) => i * 5), width: 40, height: 30 });
@@ -339,6 +340,27 @@ export async function testJxlWorker(jxlWeb, web) {
     assert.equal(`${e.name}: ${e.message}`, message(() => jxlWeb.toJxl(jpeg, { reconstruction: 1 })));
     return e instanceof TypeError;
   });
+  // A JPEG over the size limit: answered as the function does, but an
+  // empty array is sent in its place. At the limit it is sent itself.
+  {
+    assert.equal(MAX_JXL_INPUT, 512 * 1024 * 1024);
+    const huge = new Uint8Array(MAX_JXL_INPUT + 1);
+    huge.set(jpeg);
+    assert.equal(await w.api.toJxl(huge), undefined);
+    for (const bad of [{ reconstruction: 1 }, []]) {
+      await assert.rejects(w.api.toJxl(huge, bad), (e) => {
+        assert.equal(`${e.name}: ${e.message}`, message(() => jxlWeb.toJxl(huge, bad)));
+        return e instanceof TypeError;
+      });
+    }
+    assert.equal(huge.length, MAX_JXL_INPUT + 1, "the caller's buffer is not detached");
+    const options = { reconstruction: false };
+    const sent = jxlArgs("toJxl", [huge, options]);
+    assert.deepEqual([sent.length, sent[0].length, sent[1]], [2, 0, options]);
+    const most = [huge.subarray(1), options];
+    // Not assert.equal, which would print the array.
+    assert.ok(jxlArgs("toJxl", most) === most, "sent itself at the limit");
+  }
   // Only its own functions: the main ones are not served here, whatever
   // the object behind it has.
   w.api.terminate();
@@ -414,6 +436,21 @@ export async function testWorkerEntries(cases) {
       assert.ok(started[0][0] instanceof URL && started[0][0].href.endsWith(`/dist/${script}`), `${entry} starts ${script}`);
       assert.ok(existsSync(fileURLToPath(started[0][0])), `${script} is in the package`);
       assert.deepEqual(started[0][1], { type: "module" });
+      if (fns.includes("toJxl")) {
+        // What createWorker() itself sends for a JPEG over the limit.
+        const posted = [];
+        globalThis.Worker = class {
+          postMessage(m) {
+            posted.push(m);
+          }
+          terminate() {}
+        };
+        const client = createWorker();
+        client.toJxl(new Uint8Array(MAX_JXL_INPUT + 1)).catch(() => {});
+        client.terminate();
+        assert.deepEqual(posted.map((m) => m.type), ["init", "call"]);
+        assert.equal(posted[1].args[0].length, 0, "not copied to the worker");
+      }
       // From another origin the first start throws: a same-origin script
       // that imports the same file is started instead.
       const imported = [];
@@ -428,7 +465,6 @@ export async function testWorkerEntries(cases) {
       };
       createWorker().terminate();
       assert.equal(await imported[0], `import ${JSON.stringify(started[0][0].href)};`, `${entry}: the fallback imports ${script}`);
-      globalThis.setTimeout = real.setTimeout;
       // When that fails too, the first reason is given.
       globalThis.Worker = class {
         constructor() {
@@ -436,6 +472,7 @@ export async function testWorkerEntries(cases) {
         }
       };
       await assert.rejects(createWorker().ready, /^Error: smallpeg: the worker failed to start: no workers here$/);
+      globalThis.setTimeout = real.setTimeout;
 
       // The script: over a port standing in for `self`.
       const { port1, port2 } = new MessageChannel();

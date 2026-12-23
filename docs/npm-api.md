@@ -312,8 +312,8 @@ loads this entry point's `.wasm` and not the main one; the worker of
 moved back, calls run one at a time, `createWorker({ wasm })` takes the
 same kinds of source (for `jxl-web/smallpeg_jxl_wasm_bg.wasm`), and a
 call that traps stops the worker, which can then be replaced where a page
-would have to be reloaded. A JPEG over the 512 MB limit is still copied
-to the worker before it is refused.
+would have to be reloaded. A JPEG over the 512 MB limit is refused
+without being copied to the worker.
 
 ## Example: shrink a photo for upload
 

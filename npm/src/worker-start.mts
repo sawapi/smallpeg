@@ -53,13 +53,14 @@ interface Started extends Port {
  * `spawn` starts the script from this package's origin (each entry point
  * writes its `new Worker(new URL(...))` out, for bundlers to see);
  * `script` is that script's name beside this file, for the other way
- * below.
+ * below. `prepare` is `connectFns`'s.
  */
 export function startWorker<A>(
   options: WorkerOptions | undefined,
   fns: readonly (keyof A & string)[],
   spawn: () => object,
   script: string,
+  prepare?: (fn: string, args: unknown[]) => unknown[],
 ): InWorker<A> {
   // A client with no worker, whose `ready` and every call reject with `e`.
   const failed = (e: Error): InWorker<A> => {
@@ -108,7 +109,7 @@ export function startWorker<A>(
       );
     }
   }
-  const c = connectFns<A>(worker, source.value, () => worker.terminate(), fns);
+  const c = connectFns<A>(worker, source.value, () => worker.terminate(), fns, prepare);
   worker.onerror = (e) => {
     e.preventDefault();
     c.fail(new Error("smallpeg: the worker failed" + (e.message ? `: ${e.message}` : " to start")));

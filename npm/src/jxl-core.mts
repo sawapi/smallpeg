@@ -1,6 +1,7 @@
 // The typed API of the `smallpeg/jxl` entry points, which have a wasm
 // module of their own. Experimental: it may change in any release.
 
+import type { MAX_JXL_INPUT } from "./protocol.mjs";
 import { type Bytes, jpegBytes, opts, owned, show } from "./core.mjs";
 
 export type { Bytes };
@@ -61,7 +62,7 @@ export interface JxlApi {
  * or other segments. That and the 100 megapixels of the frame keep it
  * within the 4 GB a WebAssembly module can address.
  */
-const MAX_JPEG_BYTES = 512 * 1024 * 1024;
+const MAX_JPEG_BYTES: typeof MAX_JXL_INPUT = 536_870_912; // 512 MiB
 
 export function makeJxlApi(glue: JxlBindings, ensureReady: () => void = () => {}): JxlApi {
   function toJxl(jpeg: Uint8Array, options?: JxlOptions): JxlOutput | undefined {
