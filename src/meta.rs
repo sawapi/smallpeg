@@ -80,13 +80,20 @@ fn entropy_end(d: &[u8], mut p: usize) -> usize {
     d.len()
 }
 
+/// Write one marker segment.
+fn segment(out: &mut Vec<u8>, marker: u8, payload: &[u8]) {
+    out.extend_from_slice(&[0xFF, marker]);
+    out.extend_from_slice(&(payload.len() as u16 + 2).to_be_bytes());
+    out.extend_from_slice(payload);
+}
+
 /// Remove metadata from a JPEG without touching the image data.
 ///
 /// Dropped: EXIF (GPS position, camera, dates, thumbnails), XMP, IPTC and
 /// every other APPn segment, comments, and anything after the end-of-image
 /// marker (such as the extra images some phones append). Kept: what
-/// decoders use to reproduce the pixels and colors — the JFIF header, an
-/// ICC profile, the Adobe APP14 color-transform segment, and all tables
+/// decoders use to reproduce the pixels and colors — the JFIF header
+/// (without its thumbnail), an ICC profile, the Adobe APP14 color-transform segment, and all tables
 /// and scans byte-for-byte. If the EXIF data carried an orientation other
 /// than 1, a minimal EXIF segment with only that tag (26 bytes) takes its
 /// place, so photos keep displaying upright.
@@ -138,23 +145,35 @@ pub fn strip_metadata(jpeg: &[u8]) -> Option<Vec<u8>> {
         let seg = &jpeg[after - 2..after + seg_len];
         pos = after + seg_len;
         let keep = match marker {
-            0xE0 => payload.starts_with(b"JFIF\0"),
+            0xE0 if payload.starts_with(b"JFIF\0") => {
+                // Its 14 bytes of fields, without the thumbnail (or
+                // anything else) that may follow them.
+                let mut jfif = payload[..payload.len().min(14)].to_vec();
+                if let Some(size) = jfif.get_mut(12..14) {
+                    size.fill(0);
+                }
+                segment(&mut out, marker, &jfif);
+                false
+            }
+            0xE0 => false,
             0xE1 => {
                 // The first EXIF orientation is rewritten in place.
                 if !orientation_done && let Some(o) = exif_orientation(payload) {
                     orientation_done = true;
                     if o != 1 {
-                        let tiff = orientation_tiff(o);
-                        out.extend_from_slice(&[0xFF, 0xE1]);
-                        out.extend_from_slice(&((2 + 6 + tiff.len()) as u16).to_be_bytes());
-                        out.extend_from_slice(b"Exif\0\0");
-                        out.extend_from_slice(&tiff);
+                        let mut exif = b"Exif\0\0".to_vec();
+                        exif.extend_from_slice(&orientation_tiff(o));
+                        segment(&mut out, marker, &exif);
                     }
                 }
                 false
             }
             0xE2 => payload.starts_with(b"ICC_PROFILE\0"),
-            0xEE => payload.starts_with(b"Adobe"),
+            0xEE if payload.starts_with(b"Adobe") => {
+                segment(&mut out, marker, &payload[..payload.len().min(12)]);
+                false
+            }
+            0xEE => false,
             0xE3..=0xEF | 0xFE => false,
             _ => true,
         };
@@ -283,6 +302,27 @@ mod tests {
 
     fn test_rgb(w: u32, h: u32) -> Vec<u8> {
         (0..w * h * 3).map(|i| (i * 37 % 251) as u8).collect()
+    }
+
+    #[test]
+    fn strip_drops_what_follows_the_jfif_and_adobe_fields() {
+        let plain = Encoder::new(80).encode_rgb(&[90; 16 * 16 * 3], 16, 16);
+        let at = plain.windows(5).position(|w| w == b"JFIF\0").unwrap();
+        let mut j = plain[..at - 4].to_vec();
+        let mut jfif = plain[at..at + 12].to_vec();
+        jfif.extend_from_slice(&[2, 1]); // a thumbnail of 2 x 1 pixels
+        jfif.extend_from_slice(b"SECRET");
+        segment(&mut j, 0xE0, &jfif);
+        segment(&mut j, 0xEE, b"Adobe\0\x64\0\0\0\0\x01SECRET");
+        j.extend_from_slice(&plain[at + 14..]);
+        assert_eq!(decode_jpeg(&j), decode_jpeg(&plain));
+
+        let s = strip_metadata(&j).unwrap();
+        assert!(!s.windows(6).any(|w| w == b"SECRET"));
+        let mut want = plain[..at + 14].to_vec();
+        segment(&mut want, 0xEE, b"Adobe\0\x64\0\0\0\0\x01");
+        want.extend_from_slice(&plain[at + 14..]);
+        assert_eq!(s, want);
     }
 
     #[test]

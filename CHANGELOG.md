@@ -5,6 +5,20 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+- `optimize_jpeg` and `optimize_jpeg_baseline` keep what follows the end
+  of the image, such as the HDR gain map, second image or video some
+  phones append, and correct an MPF index for the new length. Before,
+  that data was dropped without notice. `strip_metadata` still removes
+  it, and `upright_jpeg` drops it when it turns the image, which is now
+  documented.
+- The lossless functions return `None` for two kinds of unusual files
+  they damaged: files with more than 10 blocks per MCU over all
+  components, each in a scan of its own, came out as files that other
+  decoders refuse; and progressive files that stop before the last scans
+  could look different, as decoders may smooth those.
+- `strip_metadata` removes the thumbnail a JFIF header can hold.
+- npm: `createWorker` works in Safari and Firefox too when the package is
+  loaded as it is, unbundled, from another origin (a CDN).
 - npm: `toJxl` of `smallpeg/jxl/worker` no longer copies a JPEG over the
   512 MB limit to the worker only to refuse it there. The answer is the
   same.

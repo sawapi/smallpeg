@@ -71,6 +71,10 @@ Re-code an existing JPEG with identical pixels. Returns `undefined` if the
 file is not one that can be re-coded. An already optimized file can come
 out larger; compare lengths.
 
+Metadata is kept, and so is anything after the end of the image, such as
+the HDR gain map or video some phones append. `stripMetadata` on the
+result removes both.
+
 - `baseline`: write baseline sequential output instead of progressive,
   for targets that do not accept progressive JPEGs (PDF embedding, for
   example). Default false.
@@ -89,10 +93,15 @@ An axis that is mirrored must be a whole number of MCUs (8 or 16 pixels
 in most files); otherwise the last partial row or column (up to 15 pixels
 in most files) is cut off. `info` on the result gives the final size.
 
+Turning drops anything after the end of the image, such as the HDR gain
+map or video some phones append, since it would no longer match. Keep the
+original if you need it.
+
 ## `stripMetadata(jpeg)`
 
-Remove EXIF (including GPS position), XMP, comments and other metadata
-without touching the image data. Keeps the color profile and orientation.
+Remove EXIF (including GPS position), XMP, thumbnails, comments, other
+metadata and anything after the end of the image, without touching the
+image data. Keeps the color profile and orientation.
 Returns `undefined` if the file cannot be parsed.
 
 ## `info(jpeg)`

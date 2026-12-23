@@ -9,7 +9,8 @@
 //! move: a mirrored axis is trimmed to whole MCUs first.
 
 use crate::ceil_div;
-use crate::optimize::{FComp, Limits, Parsed, Placed, encode_parsed, parse_and_decode};
+use crate::mpf::append_tail;
+use crate::optimize::{FComp, Limits, Parsed, Placed, encode_parsed, parse_to_recode};
 use crate::quant::ZIGZAG;
 
 /// Turn a JPEG upright without decoding it to pixels: the EXIF orientation is
@@ -27,6 +28,10 @@ use crate::quant::ZIGZAG;
 /// cut off, as it cannot be moved losslessly. [`jpeg_info`](crate::jpeg_info) on the
 /// result gives the final size. A phone photo of 4032 x 3024 (orientation
 /// 6) keeps every pixel.
+///
+/// Turning drops anything after the end of the image, such as the HDR
+/// gain map or video some phones append: it would no longer match. Keep
+/// the original if you need it.
 ///
 /// Returns `None` where [`optimize_jpeg`](crate::optimize_jpeg) does, and
 /// when trimming would leave nothing. Every EXIF orientation tag in the
@@ -46,7 +51,7 @@ pub fn upright_jpeg(data: &[u8]) -> Option<Vec<u8>> {
 /// [`upright_jpeg`] with caller-chosen [`Limits`]; `None` also when the
 /// input exceeds them.
 pub fn upright_jpeg_with(data: &[u8], limits: &Limits) -> Option<Vec<u8>> {
-    let p = parse_and_decode(data, false, limits)?;
+    let p = parse_to_recode(data, limits)?;
 
     // The orientation that viewers apply: the first valid one before the
     // frame header, as in `jpeg_info`.
@@ -91,12 +96,15 @@ pub fn upright_jpeg_with(data: &[u8], limits: &Limits) -> Option<Vec<u8>> {
         },
     );
 
-    let p = if (t, fx, fy) == (false, false, false) {
-        p
-    } else {
-        transform(p, t, fx, fy)?
-    };
-    Some(encode_parsed(placed, p, true))
+    if (t, fx, fy) == (false, false, false) {
+        let (meta, scan_at, end) = (p.meta.clone(), p.scan_at, p.end);
+        let mut out = encode_parsed(placed, p, true);
+        append_tail(data, &meta, scan_at, end, &mut out);
+        return Some(out);
+    }
+    // A gain map or second image after the end is not turned with the main
+    // one, so it is left out.
+    Some(encode_parsed(placed, transform(p, t, fx, fy)?, true))
 }
 
 /// Zigzag position of each natural-order index.

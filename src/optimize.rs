@@ -20,6 +20,7 @@
 use crate::ceil_div;
 use crate::component::{Component, interleave_order};
 use crate::huffman::{BitWriter, HuffTable, build_huff_table, emit_dht};
+use crate::mpf::append_tail;
 use crate::progressive::encode_progressive_scans;
 use crate::symbols::{for_each_symbol, symbol_stats};
 
@@ -29,13 +30,20 @@ const MAX_TOTAL_BLOCKS: usize = 1 << 23;
 
 /// Losslessly re-optimize a JPEG: same pixels, usually fewer bytes.
 ///
+/// Metadata is kept, and so is anything after the end of the image, such
+/// as the HDR gain map or video some phones append (an MPF index of such
+/// images is corrected for the new length). To drop both, pass the result
+/// to [`strip_metadata`](crate::strip_metadata).
+///
 /// Returns the re-encoded file, or `None` for anything that cannot be
 /// safely round-tripped: arithmetic-coded or hierarchical files, 12-bit
 /// precision, component ids other than 1..=N / 0..N-1 (some encoders use
 /// ids to signal the color space, so they must not be rewritten), files
 /// whose restart cadence contradicts their DRI header (some encoders
 /// emit these in progressive mode; standard decoders flag them as
-/// corrupt data and resynchronize), or malformed input. The result is not
+/// corrupt data and resynchronize), progressive files that stop before
+/// the last scans (decoders may smooth those), files with more than 10
+/// blocks per MCU over all components, or malformed input. The result is not
 /// guaranteed to be smaller than the input — callers should keep
 /// whichever is smaller.
 pub fn optimize_jpeg(data: &[u8]) -> Option<Vec<u8>> {
@@ -45,8 +53,7 @@ pub fn optimize_jpeg(data: &[u8]) -> Option<Vec<u8>> {
 /// [`optimize_jpeg`] with caller-chosen [`Limits`]; `None` also when the
 /// input exceeds them.
 pub fn optimize_jpeg_with(data: &[u8], limits: &Limits) -> Option<Vec<u8>> {
-    let parsed = parse_and_decode(data, false, limits)?;
-    Some(reencode(data, parsed, true))
+    Some(reencode(data, parse_to_recode(data, limits)?, true))
 }
 
 /// Like [`optimize_jpeg`], but the output is always a baseline sequential
@@ -63,8 +70,7 @@ pub fn optimize_jpeg_baseline(data: &[u8]) -> Option<Vec<u8>> {
 /// [`optimize_jpeg_baseline`] with caller-chosen [`Limits`]; `None` also
 /// when the input exceeds them.
 pub fn optimize_jpeg_baseline_with(data: &[u8], limits: &Limits) -> Option<Vec<u8>> {
-    let parsed = parse_and_decode(data, false, limits)?;
-    Some(reencode(data, parsed, false))
+    Some(reencode(data, parse_to_recode(data, limits)?, false))
 }
 
 /// Resource limits for the functions that take untrusted JPEG bytes
@@ -274,6 +280,11 @@ pub(crate) struct Parsed {
     pub(crate) frame_at: usize,
     /// Offset of the first SOS marker.
     pub(crate) scan_at: usize,
+    /// Offset just past EOI.
+    pub(crate) end: usize,
+    /// Every coefficient was coded to its last bit. A progressive file may
+    /// leave some out, and decoders may then smooth what they show.
+    pub(crate) complete: bool,
     /// MCU columns and rows.
     pub(crate) mcu_w: usize,
     pub(crate) mcu_h: usize,
@@ -514,11 +525,11 @@ pub(crate) fn parse_and_decode(data: &[u8], any_ids: bool, limits: &Limits) -> O
     let mut adobe: Option<u8> = None;
     let mut jfif = false;
 
-    loop {
+    let end = loop {
         let (marker, after) = next_marker(data, pos)?;
         // Markers without a length field.
         match marker {
-            0xD9 => break, // EOI
+            0xD9 => break after, // EOI
             0xD8 => return None,
             0x01 | 0xD0..=0xD7 => {
                 pos = after;
@@ -754,9 +765,9 @@ pub(crate) fn parse_and_decode(data: &[u8], any_ids: bool, limits: &Limits) -> O
             // scope — refuse rather than risk a lossy round trip.
             _ => return None,
         }
-    }
+    };
 
-    let (_, width, height) = frame?;
+    let (progressive, width, height) = frame?;
     if !seen_scan {
         return None;
     }
@@ -774,6 +785,7 @@ pub(crate) fn parse_and_decode(data: &[u8], any_ids: bool, limits: &Limits) -> O
             }
         }
     }
+    let complete = !progressive || approx.iter().all(|a| a.iter().all(|&al| al == 0));
     Some(Parsed {
         width,
         height,
@@ -782,6 +794,8 @@ pub(crate) fn parse_and_decode(data: &[u8], any_ids: bool, limits: &Limits) -> O
         dqt,
         frame_at,
         scan_at,
+        end,
+        complete,
         mcu_w,
         mcu_h,
         qts,
@@ -1102,9 +1116,28 @@ fn refine(c: i16, p1: i16) -> Option<i16> {
 
 // -------------------------------------------------------------- re-encode
 
+/// [`parse_and_decode`] for re-encoding: `None` also for files whose
+/// coefficients could be kept but whose image could not.
+pub(crate) fn parse_to_recode(data: &[u8], limits: &Limits) -> Option<Parsed> {
+    let p = parse_and_decode(data, false, limits)?;
+    // Our scans interleave all components, which T.81 B.2.3 allows for at
+    // most 10 blocks per MCU. A file that codes each component in a scan
+    // of its own may have more; interleaved, decoders would refuse it.
+    let mcu_blocks: usize = p.comps.iter().map(|c| c.h * c.v).sum();
+    if p.comps.len() > 1 && mcu_blocks > 10 {
+        return None;
+    }
+    // Re-coded, the coefficients would all be declared final, and a
+    // decoder that smooths unfinished files would show another image.
+    p.complete.then_some(p)
+}
+
 fn reencode(data: &[u8], p: Parsed, allow_progressive: bool) -> Vec<u8> {
     let placed = Placed::new(data, &p, |_| {}, |seg, out| out.extend_from_slice(seg));
-    encode_parsed(placed, p, allow_progressive)
+    let (meta, scan_at, end) = (p.meta.clone(), p.scan_at, p.end);
+    let mut out = encode_parsed(placed, p, allow_progressive);
+    append_tail(data, &meta, scan_at, end, &mut out);
+    out
 }
 
 /// The non-image segments of re-encoded output, by where they go.
@@ -1309,6 +1342,107 @@ mod tests {
 
     fn px(j: &[u8]) -> Vec<u8> {
         image::load_from_memory(j).unwrap().to_rgb8().into_raw()
+    }
+
+    /// Offsets of the markers `m` that start a segment.
+    fn markers(j: &[u8], m: u8) -> Vec<usize> {
+        (0..j.len() - 1)
+            .filter(|&i| j[i..i + 2] == [0xFF, m])
+            .collect()
+    }
+
+    #[test]
+    fn refuses_what_does_not_fit_an_interleaved_scan() {
+        // Three components, each in a scan of its own, all with the
+        // scan of one gray image.
+        let gray: Vec<u8> = (0..40 * 24).map(|i| (i * 7 % 251) as u8).collect();
+        let g = Encoder::new(80)
+            .progressive(false)
+            .encode_gray(&gray, 40, 24);
+        let (sof, sos) = (markers(&g, 0xC0)[0], markers(&g, 0xDA)[0]);
+        let three = |sampling: [u8; 3]| {
+            let mut j = g[..sof].to_vec();
+            j.extend([0xFF, 0xC0, 0, 17, 8, 0, 24, 0, 40, 3]);
+            for (i, s) in sampling.into_iter().enumerate() {
+                j.extend([i as u8 + 1, s, 0]);
+            }
+            j.extend(&g[sof + 13..sos]);
+            for id in 1..=3 {
+                j.extend([0xFF, 0xDA, 0, 8, 1, id, 0, 0, 63, 0]);
+                j.extend(&g[sos + 10..g.len() - 2]);
+            }
+            j.extend([0xFF, 0xD9]);
+            j
+        };
+        // Equal factors mean 4:4:4 however large they are.
+        let (one, two) = (three([0x11; 3]), three([0x22; 3]));
+        let want = crate::decode_jpeg(&one).unwrap();
+        assert_eq!(crate::decode_jpeg(&two).unwrap(), want);
+        for f in [optimize_jpeg, optimize_jpeg_baseline, crate::upright_jpeg] {
+            assert_eq!(crate::decode_jpeg(&f(&one).unwrap()).unwrap(), want);
+            assert_eq!(f(&two), None);
+        }
+        // The limit itself: 4x2, 1x1 and 1x1 make 10 blocks. One MCU, each
+        // component with the scan of a flat gray image of its size.
+        let flat = |h: u32, v: u32| {
+            let px = vec![90; (h * v * 64) as usize];
+            let g = Encoder::new(80)
+                .progressive(false)
+                .encode_gray(&px, 8 * h, 8 * v);
+            let (sof, sos) = (markers(&g, 0xC0)[0], markers(&g, 0xDA)[0]);
+            (
+                g[..sof].to_vec(),
+                g[sof + 13..sos].to_vec(),
+                g[sos + 10..g.len() - 2].to_vec(),
+            )
+        };
+        for (last, fits) in [((1, 1), true), ((2, 1), false)] {
+            let factors = [(4, 2), (1, 1), last];
+            let mut j = flat(1, 1).0;
+            j.extend([0xFF, 0xC0, 0, 17, 8, 0, 16, 0, 32, 3]);
+            for (id, (h, v)) in (1..).zip(factors) {
+                j.extend([id, (h * 16 + v) as u8, 0]);
+            }
+            for (id, (h, v)) in (1..).zip(factors) {
+                let (_, dht, scan) = flat(h, v);
+                j.extend(dht);
+                j.extend([0xFF, 0xDA, 0, 8, 1, id, 0, 0, 63, 0]);
+                j.extend(scan);
+            }
+            j.extend([0xFF, 0xD9]);
+            assert!(crate::decode_jpeg(&j).is_some());
+            assert_eq!(optimize_jpeg(&j).is_some(), fits);
+        }
+    }
+
+    #[test]
+    fn refuses_progressive_files_that_stop_early() {
+        let rgb: Vec<u8> = (0..128 * 96 * 3)
+            .map(|i| {
+                let (x, y) = ((i / 3 % 128) as f32, (i / 384) as f32);
+                (128.0 + 90.0 * (x * 0.13 + (i % 3) as f32).sin() * (y * 0.21).cos()) as u8
+            })
+            .collect();
+        let j = Encoder::new(90).encode_rgb(&rgb, 128, 96);
+        let scans = markers(&j, 0xDA);
+        assert!(scans.len() > 3, "{}", scans.len());
+        assert!(optimize_jpeg(&j).is_some());
+        // Cut after each scan: coefficients never coded.
+        let mut files: Vec<_> = scans[1..].iter().map(|&at| j[..at].to_vec()).collect();
+        // The last scan says (Ah 0, Al 1) that a refining one is to come:
+        // coefficients short of their last bit.
+        let mut coarse = j[..j.len() - 2].to_vec();
+        let at = scans[scans.len() - 1] + 7 + 2 * coarse[scans[scans.len() - 1] + 4] as usize;
+        assert!(coarse[at - 2] > 0 && coarse[at] == 0, "an AC scan");
+        coarse[at] = 1;
+        files.push(coarse);
+        for mut cut in files {
+            cut.extend([0xFF, 0xD9]);
+            assert!(crate::decode_jpeg(&cut).is_some(), "still read");
+            for f in [optimize_jpeg, optimize_jpeg_baseline, crate::upright_jpeg] {
+                assert_eq!(f(&cut), None);
+            }
+        }
     }
 
     #[test]
