@@ -137,6 +137,11 @@
             <span class="switch" aria-hidden="true"></span>
             <span><b>Lossless, for JPEG input</b><small id="losslessNote">Re-codes a JPEG without changing a pixel. Removes metadata such as GPS position; keeps orientation and color profile.</small></span>
           </label>
+          <label class="toggle">
+            <input type="checkbox" id="jxl" disabled>
+            <span class="switch" aria-hidden="true"></span>
+            <span><b>Convert to JPEG XL, for JPEG input <em class="tag">Experimental</em></b><small>Stores the same image in a smaller .jxl file. Keeps Exif and XMP metadata, including GPS position. <span id="jxlNote" hidden>This browser can't display JPEG XL, so you get the size and the file, without a preview.</span></small></span>
+          </label>
         </form>
       </section>
     </section>
@@ -309,7 +314,7 @@ const blob = new Blob([jpeg], { type: "image/jpeg" });</code></pre>
         </button>
       </div>
       <span class="cmp-label left">Original <small id="cmpOrigSize"></small></span>
-      <span class="cmp-label right">smallpeg <small id="cmpOutSize"></small></span>
+      <span class="cmp-label right"><span id="cmpOutName">smallpeg</span> <small id="cmpOutSize"></small></span>
     </div>
     <p class="cmp-hint">Drag the handle to compare · drag the image to pan · scroll to zoom · Esc to close</p>
   </div>

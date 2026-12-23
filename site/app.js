@@ -16,20 +16,29 @@ const setState = (s) => (stage.dataset.state = s);
 // terminates it and starts a fresh one, because wasm cannot be interrupted.
 let worker = null;
 let engineReady = false;
+let engineFailed = false; // did not load; tried again on the next run
 let jobId = 0;
 let running = null; // { id, name, size, timer }
 let pendingRun = false;
 
+function engineLost(why) {
+  engineFailed = true;
+  const msg = "Couldn't load the engine" + (why ? ": " + why : ".");
+  $("engine").textContent = msg;
+  if (pendingRun) {
+    pendingRun = false;
+    showError(file.name, msg);
+  }
+}
 function spawn() {
-  engineReady = false;
+  engineReady = engineFailed = false;
   worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
   worker.onmessage = ({ data }) => {
     if ("ready" in data) {
-      engineReady = data.ready;
-      $("engine").textContent = data.ready
-        ? "Processed on this device — nothing is uploaded."
-        : "Couldn't load the engine: " + data.error;
-      if (data.ready && pendingRun) {
+      if (!data.ready) return engineLost(data.error);
+      engineReady = true;
+      $("engine").textContent = "Processed on this device — nothing is uploaded.";
+      if (pendingRun) {
         pendingRun = false;
         run();
       }
@@ -39,6 +48,8 @@ function spawn() {
     finish(data);
   };
   worker.onerror = (e) => {
+    // Never started (offline, say): a new one would fail the same way.
+    if (!engineReady) return engineLost(e.message);
     if (running) {
       stopTimer();
       showError(running.name, "The engine stopped unexpectedly" + (e.message ? `: ${e.message}` : "") + ". The image may be too large for this browser.");
@@ -52,6 +63,19 @@ function restart() {
   spawn();
 }
 spawn();
+
+// ---- JPEG XL support ------------------------------------------------------
+// Whether this browser displays JPEG XL: a 1x1 JPEG converted by smallpeg
+// itself (without the data that restores the JPEG), so what is tested is
+// the kind of file the converter writes.
+const JXL_PROBE = "data:image/jxl;base64,/woAAACASOBbAhAAyAIMbA5uDGz+/w4AAEASA3cGAAHAAAAAAAAAQMCSRBEdN6eqOwxAkkgFuImY5l0QEVHrGQAAHgAAAAAAnABiAqA8B5ASzwdeqmiXFM08CkmWRfNwFl4Mi3WeNprFnzl8y+KxTiRAWZQgdXl+4KWiGClK5q4rRWRjDIuiGeIUns3Dyt/ozWAIgPIcQEo8H3ipol1SNPMoJFkWzcNZeDEs1nnaaBZ/5vAti8c6AQAAAAAAoCQB";
+let jxlShown = false;
+{
+  const probe = new Image();
+  probe.onload = () => (jxlShown = probe.naturalWidth === 1);
+  probe.onerror = () => ($("jxlNote").hidden = false);
+  probe.src = JXL_PROBE;
+}
 
 // ---- input --------------------------------------------------------------
 // file: { name, bytes, isJpeg, url, rgba, width, height }
@@ -80,8 +104,10 @@ async function takeFile(f) {
     showError(f.name, "This browser couldn't read that image.");
     return;
   }
-  $("lossless").disabled = !file.isJpeg;
-  if (!file.isJpeg) $("lossless").checked = false;
+  for (const id of ["lossless", "jxl"]) {
+    $(id).disabled = !file.isJpeg;
+    if (!file.isJpeg) $(id).checked = false;
+  }
   syncSettings();
   run();
 }
@@ -147,10 +173,12 @@ const settings = () => ({
   maxSide: Number($("maxSide").value),
   fullChroma: $("fullChroma").checked,
   lossless: $("lossless").checked && !$("lossless").disabled,
+  jxl: $("jxl").checked && !$("jxl").disabled,
 });
 function syncSettings() {
   $("qOut").textContent = $("quality").value;
-  const off = settings().lossless;
+  const s = settings();
+  const off = s.lossless || s.jxl;
   for (const id of ["quality", "maxSide", "fullChroma"]) $(id).disabled = off;
   $("settings").classList.toggle("off", off);
 }
@@ -162,7 +190,14 @@ function settingsChanged() {
   rerunTimer = setTimeout(run, 350);
 }
 $("quality").addEventListener("input", settingsChanged);
-for (const id of ["maxSide", "fullChroma", "lossless"]) $(id).addEventListener("change", settingsChanged);
+for (const id of ["maxSide", "fullChroma"]) $(id).addEventListener("change", settingsChanged);
+// Two ways to re-code a JPEG: turning one on turns the other off.
+for (const [id, other] of [["lossless", "jxl"], ["jxl", "lossless"]]) {
+  $(id).addEventListener("change", () => {
+    if ($(id).checked) $(other).checked = false;
+    settingsChanged();
+  });
+}
 
 // ---- running ------------------------------------------------------------
 function run() {
@@ -174,6 +209,7 @@ function run() {
   }
   $("workName").textContent = file.name;
   setState("working");
+  if (engineFailed) restart();
   if (!engineReady) {
     pendingRun = true;
     return;
@@ -187,7 +223,7 @@ function run() {
   };
   $("elapsed").textContent = "0.0";
   // Copy: the original stays here so settings can be changed and re-run.
-  const input = (s.lossless ? file.bytes : file.rgba).slice(0);
+  const input = (s.lossless || s.jxl ? file.bytes : file.rgba).slice(0);
   worker.postMessage({ id, input, width: file.width, height: file.height, p3: file.p3, ...s }, [input]);
 }
 function stopTimer() {
@@ -200,7 +236,7 @@ function finish(res) {
   running = null;
   if (!res.ok) {
     showError(job.name, res.error || "Something went wrong.");
-    restart();
+    if (!res.usable) restart();
     return;
   }
   const before = job.size;
@@ -208,8 +244,9 @@ function finish(res) {
   let after = out.byteLength;
   // Never hand back something bigger, unless the size was reduced on
   // request. Lossless output is never swapped for the original: it is the
-  // copy with the metadata removed, which the original still has.
-  const kept = after >= before && !job.s.lossless && job.s.maxSide === 0 && file.isJpeg;
+  // copy with the metadata removed, which the original still has. Nor is
+  // JPEG XL output, which was asked for as such.
+  const kept = after >= before && !job.s.lossless && !job.s.jxl && job.s.maxSide === 0 && file.isJpeg;
   const lean = kept || (job.s.lossless && after >= before);
   if (kept) {
     out = file.bytes;
@@ -238,18 +275,34 @@ function finish(res) {
 
   const a = $("download");
   if (a.href) URL.revokeObjectURL(a.href);
-  const url = URL.createObjectURL(new Blob([out], { type: "image/jpeg" }));
+  const url = URL.createObjectURL(new Blob([out], { type: job.s.jxl ? "image/jxl" : "image/jpeg" }));
   a.href = url;
-  a.download = job.name.replace(/\.[a-z0-9]+$/i, "") + (lean ? ".jpg" : ".small.jpg");
+  a.download = job.name.replace(/\.[a-z0-9]+$/i, "") + (job.s.jxl ? ".jxl" : lean ? ".jpg" : ".small.jpg");
 
   const outImg = $("outImg");
-  outImg.onload = () => {
-    const how = job.s.lossless ? "lossless" : `quality ${job.s.quality}, ${job.s.fullChroma ? "4:4:4" : "4:2:0"}`;
-    const dims = outImg.naturalWidth === file.width ? `${file.width}×${file.height}` : `${file.width}×${file.height} → ${outImg.naturalWidth}×${outImg.naturalHeight}`;
+  const src = file; // "Try another" may clear it before the image loads
+  const describe = (w, h) => {
+    const how = job.s.jxl ? "JPEG XL" + (res.restorable ? ", original restorable" : ", original not restorable") : job.s.lossless ? "lossless" : `quality ${job.s.quality}, ${job.s.fullChroma ? "4:4:4" : "4:2:0"}`;
+    const dims = w === src.width ? `${src.width}×${src.height}` : `${src.width}×${src.height} → ${w}×${h}`;
     $("meta").textContent = `${dims} · ${how} · ${(res.ms / 1000).toFixed(2)} s`;
   };
   $("meta").textContent = "";
-  outImg.src = url;
+  $("cmpOutName").textContent = job.s.jxl ? "JPEG XL" : "smallpeg";
+  outImg.onload = () => describe(outImg.naturalWidth, outImg.naturalHeight);
+  const noPreview = () => {
+    setPreview(false);
+    describe(src.width, src.height);
+  };
+  // Also when the browser displays JPEG XL but not this file.
+  outImg.onerror = job.s.jxl ? noPreview : null;
+  if (job.s.jxl && !jxlShown) {
+    outImg.onload = outImg.onerror = null;
+    outImg.removeAttribute("src");
+    noPreview();
+  } else {
+    setPreview(true);
+    outImg.src = url;
+  }
   $("origImg").src = file.url;
   setState("done");
 }
@@ -407,13 +460,28 @@ view.addEventListener("wheel", (e) => {
 
 // ---- hold to compare ----------------------------------------------------
 const peek = $("peek");
+// Without a preview the original is shown, and there is nothing to compare.
+function setPreview(on) {
+  peek.classList.remove("hold");
+  peek.classList.toggle("no-preview", !on);
+  if (on) {
+    peek.tabIndex = 0;
+    peek.setAttribute("role", "button");
+    peek.setAttribute("aria-label", "Hold to see the original");
+  } else {
+    for (const a of ["tabindex", "role", "aria-label"]) peek.removeAttribute(a);
+  }
+  $("peekLabel").textContent = on ? "Result · hold to see the original" : "Original · this browser can't show the result";
+}
 function hold(on) {
+  if (peek.classList.contains("no-preview")) return;
   peek.classList.toggle("hold", on);
   $("peekLabel").textContent = on ? "Original" : "Result · hold to see the original";
 }
 peek.addEventListener("pointerdown", (e) => { peek.setPointerCapture(e.pointerId); hold(true); });
 for (const ev of ["pointerup", "pointercancel"]) peek.addEventListener(ev, () => hold(false));
-peek.addEventListener("keydown", (e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); hold(true); } });
+// Not for the expand button inside it, which has its own Enter and Space.
+peek.addEventListener("keydown", (e) => { if (e.target !== peek) return; if (e.key === " " || e.key === "Enter") { e.preventDefault(); hold(true); } });
 peek.addEventListener("keyup", () => hold(false));
 peek.addEventListener("blur", () => hold(false));
 
