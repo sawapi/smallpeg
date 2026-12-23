@@ -4,6 +4,26 @@ import { displayP3Profile, withIcc } from "./p3.js";
 
 let p3Profile;
 
+// An answer about the file or the network, not a crash: the engine is
+// still good, and the page keeps this worker.
+class Refusal extends Error {}
+
+// The JPEG XL converter is a wasm module of its own, loaded the first
+// time it is asked for.
+let jxl;
+async function loadJxl() {
+  jxl ??= import("./pkg/dist/jxl-web.mjs").then(async (m) => {
+    await m.init();
+    return m;
+  });
+  try {
+    return await jxl;
+  } catch (e) {
+    jxl = undefined; // try again next time
+    throw new Refusal("Couldn't load the JPEG XL converter: " + ((e && e.message) || e));
+  }
+}
+
 init().then(
   () => postMessage({ ready: true }),
   (e) => postMessage({ ready: false, error: String((e && e.message) || e) }),
@@ -27,27 +47,34 @@ function compress({ input, width, height, quality, fullChroma, maxSide, p3 }) {
   return p3 ? withIcc(jpeg, (p3Profile ??= displayP3Profile())) : jpeg;
 }
 
-onmessage = ({ data }) => {
-  const t0 = performance.now();
+onmessage = async ({ data }) => {
   try {
+    const converter = data.jxl ? await loadJxl() : null;
+    const t0 = performance.now(); // the work, not the download
     let out;
-    if (data.lossless) {
+    let restorable = false;
+    if (converter) {
+      const res = converter.toJxl(new Uint8Array(data.input));
+      if (!res) throw new Refusal("This JPEG can't be converted to JPEG XL. Turn off JPEG XL to compress it as a JPEG.");
+      out = res.data;
+      restorable = res.reconstruction;
+    } else if (data.lossless) {
       const input = new Uint8Array(data.input);
       const opt = optimize(input);
-      if (!opt) throw new Error("This JPEG uses a coding that can't be re-coded losslessly. Turn off Lossless to re-encode it.");
+      if (!opt) throw new Refusal("This JPEG uses a coding that can't be re-coded losslessly. Turn off Lossless to re-encode it.");
       // Lossless promises the metadata is gone, so never fall back to a
       // copy that still has it: when re-coding does not pay, use the
       // original with its metadata removed instead.
       const clean = stripMetadata(opt);
       const plain = stripMetadata(input);
-      if (!clean || !plain) throw new Error("Couldn't remove the metadata from this JPEG.");
+      if (!clean || !plain) throw new Refusal("Couldn't remove the metadata from this JPEG.");
       out = plain.byteLength < clean.byteLength ? plain : clean;
     } else {
       out = compress(data);
     }
     const buf = out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength);
-    postMessage({ id: data.id, ok: true, output: buf, ms: performance.now() - t0 }, [buf]);
+    postMessage({ id: data.id, ok: true, output: buf, restorable, ms: performance.now() - t0 }, [buf]);
   } catch (e) {
-    postMessage({ id: data.id, ok: false, error: String((e && e.message) || e) });
+    postMessage({ id: data.id, ok: false, usable: e instanceof Refusal, error: String((e && e.message) || e) });
   }
 };
