@@ -5,6 +5,10 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+- npm: `toJxl` of `smallpeg/jxl/worker` no longer copies a JPEG over the
+  512 MB limit to the worker only to refuse it there. The answer is the
+  same.
+
 ## 0.17.3
 
 Decoding takes less memory, and files with partly interleaved scans are

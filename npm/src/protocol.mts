@@ -81,6 +81,25 @@ type _JxlExhaustive = Assert<
     : false
 >;
 
+/**
+ * The largest JPEG `toJxl` takes, in bytes (jxl-core.mts says why, and
+ * fails to compile if its own copy differs). Here so that the worker's
+ * client does not load that file for a number.
+ */
+export const MAX_JXL_INPUT = 536_870_912; // 512 MiB
+
+/**
+ * What a call of `toJxl` sends to the worker: a JPEG over the limit is
+ * refused whatever it holds, so an empty array goes in its place instead
+ * of a copy of it. The worker still answers, with `undefined` for the
+ * empty file or the error for wrong options, as it would for the JPEG.
+ */
+export function jxlArgs(fn: string, args: unknown[]): unknown[] {
+  const [jpeg, ...rest] = args;
+  if (fn !== "toJxl" || !(jpeg instanceof Uint8Array) || jpeg.length <= MAX_JXL_INPUT) return args;
+  return [new Uint8Array(0), ...rest];
+}
+
 interface WireError {
   name: string;
   message: string;
@@ -260,12 +279,16 @@ export function connect(
   return connectFns<Api>(port, wasm, stop, names);
 }
 
-/** {@link connect} for any set of functions: those named in `fns`. */
+/**
+ * {@link connect} for any set of functions: those named in `fns`.
+ * `prepare` may replace a call's arguments before they are copied.
+ */
 export function connectFns<A>(
   port: Port,
   wasm: unknown,
   stop: () => void,
   fns: readonly (keyof A & string)[],
+  prepare: (fn: string, args: unknown[]) => unknown[] = (_, args) => args,
 ): { api: InWorker<A>; fail: (e: Error) => void } {
   const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   let nextId = 0;
@@ -322,7 +345,7 @@ export function connectFns<A>(
       const id = ++nextId;
       try {
         const transfer: ArrayBuffer[] = [];
-        const sent = args.map((a) => compact(a, transfer));
+        const sent = prepare(fn, args).map((a) => compact(a, transfer));
         port.postMessage({ type: "call", id, fn, args: sent } satisfies ClientMessage, transfer);
       } catch (e) {
         reject(sendError(e));
