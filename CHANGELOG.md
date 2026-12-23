@@ -5,6 +5,11 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+## 0.17.4
+
+Fixes from a review of the whole library, most of them for unusual files.
+The API is unchanged.
+
 - `optimize_jpeg` and `optimize_jpeg_baseline` keep what follows the end
   of the image, such as the HDR gain map, second image or video some
   phones append, and correct an MPF index for the new length. Before,
