@@ -19,6 +19,10 @@ entries before it record development that preceded publication.
 - `strip_metadata` removes the thumbnail a JFIF header can hold.
 - npm: `createWorker` works in Safari and Firefox too when the package is
   loaded as it is, unbundled, from another origin (a CDN).
+- JPEG XL: a color profile that is damaged or for another kind of image (a
+  grayscale profile in a color JPEG, for example), and an empty Exif
+  segment, now stay in the reconstruction data only. Some software could
+  not open the result, or showed it in gray.
 - npm: `toJxl` of `smallpeg/jxl/worker` no longer copies a JPEG over the
   512 MB limit to the worker only to refuse it there. The answer is the
   same.
