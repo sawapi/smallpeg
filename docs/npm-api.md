@@ -266,7 +266,9 @@ over 512 MB, and input it cannot read). Color and grayscale JPEGs,
 baseline and progressive. The JPEG's coefficients are
 stored as they are, so the image is the same; a photo's file comes out
 about 10% smaller. The color profile, Exif and XMP carry over
-(`stripMetadata` first removes Exif and XMP).
+(`stripMetadata` first removes Exif and XMP). A color profile that is
+damaged or for another kind of image stays only in the reconstruction
+data, as some decoders would refuse the file for it.
 
 - `reconstruction` (option, default true): include what a decoder needs
   to rebuild the JPEG file itself. A few hundred bytes for most files,

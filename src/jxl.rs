@@ -33,7 +33,10 @@ use frame::Frame;
 /// [`JxlOutput::reconstruction`] says whether it does, and
 /// [`JxlOptions::reconstruction`] what that costs and when it is left
 /// out. The color profile, Exif and XMP carry over either way
-/// ([`strip_metadata`](crate::strip_metadata) first removes them).
+/// ([`strip_metadata`](crate::strip_metadata) first removes them), except
+/// a profile that is damaged or for another kind of image: some decoders
+/// would refuse the file for it, where they ignore it in a JPEG. Only the
+/// reconstruction data has that.
 ///
 /// ```
 /// # let rgb = [128u8; 16 * 16 * 3];
@@ -201,7 +204,8 @@ impl Meta {
             let payload = &data[(r.start + 4).min(r.end)..r.end];
             if marker == 0xE2 && payload.len() > 14 && payload.starts_with(b"ICC_PROFILE\0") {
                 icc_parts.push((payload[12], payload[13], &payload[14..]));
-            } else if marker == 0xE1 && payload.starts_with(b"Exif\0\0") {
+            } else if marker == 0xE1 && payload.starts_with(b"Exif\0\0") && payload.len() > 6 {
+                // (An Exif box with nothing in it is not readable.)
                 let agrees = crate::meta::exif_orientation(payload) == Some(orientation);
                 if exif.is_none() || (agrees && !exif_agrees) {
                     exif = Some(payload[6..].to_vec());
@@ -216,8 +220,9 @@ impl Meta {
         }
         icc_parts.sort_by_key(|&(seq, _, _)| seq);
         // Only a whole profile: chunks numbered 1 to n, each once, all
-        // saying n, and a header whose size and signature fit. Viewers
-        // ignore anything else, and so does the output (sRGB).
+        // saying n, and a profile that describes the image. Viewers of the
+        // JPEG ignore anything else, and so does the output (sRGB); the
+        // reconstruction data still has it.
         let n = icc_parts.len();
         let whole = n > 0
             && icc_parts
@@ -231,14 +236,7 @@ impl Meta {
                     .flat_map(|&(_, _, d)| d.iter().copied())
                     .collect()
             })
-            .filter(|icc| {
-                icc.len() >= 132
-                    && u32::from_be_bytes([icc[0], icc[1], icc[2], icc[3]]) as usize == icc.len()
-                    && &icc[36..40] == b"acsp"
-                    // A profile for other than one channel says nothing
-                    // about a grayscale image.
-                    && (p.comps.len() != 1 || &icc[16..20] == b"GRAY")
-            });
+            .filter(|icc| icc::describes(icc, p.comps.len()));
         Meta {
             icc,
             orientation,
@@ -388,10 +386,7 @@ mod tests {
     fn large_profile_is_level_10() {
         let rgb: Vec<u8> = (0..16 * 16 * 3).map(|i| (i * 7 % 251) as u8).collect();
         for len in [1usize << 22, (1 << 22) + 1] {
-            let mut icc = vec![0u8; len];
-            icc[..4].copy_from_slice(&(len as u32).to_be_bytes());
-            icc[16..20].copy_from_slice(b"RGB ");
-            icc[36..40].copy_from_slice(b"acsp");
+            let icc = icc::test_profile(b"RGB ", len);
             let tiff = b"II*\0\x08\0\0\0\0\0\0\0\0\0";
             for (rec, exif) in [(false, false), (true, false), (true, true)] {
                 let mut e = crate::Encoder::new(85).icc_profile(&icc);
@@ -495,22 +490,29 @@ mod tests {
     }
 
     #[test]
-    fn grayscale_keeps_only_a_grayscale_profile() {
-        let gray = [100u8; 16 * 16];
-        let profile = |space: &[u8; 4]| {
-            let mut icc = vec![0u8; 200];
-            icc[..4].copy_from_slice(&200u32.to_be_bytes());
-            icc[16..20].copy_from_slice(space);
-            icc[36..40].copy_from_slice(b"acsp");
-            icc
-        };
-        for (space, kept) in [(b"GRAY", true), (b"RGB ", false)] {
-            let e = crate::Encoder::new(80).icc_profile(&profile(space));
-            let jpeg = e.encode_gray(&gray, 16, 16);
-            let p = parse_and_decode(&jpeg, false, &Limits::default()).unwrap();
-            assert_eq!(Meta::read(&jpeg, &p).icc.is_some(), kept);
-            assert!(jpeg_to_jxl(&jpeg).is_some());
+    fn keeps_only_a_profile_for_the_image() {
+        for space in [b"GRAY", b"RGB "] {
+            let icc = icc::test_profile(space, 300);
+            let e = crate::Encoder::new(80).icc_profile(&icc);
+            let gray = e.encode_gray(&[100; 16 * 16], 16, 16);
+            let color = e.encode_rgb(&[100; 16 * 16 * 3], 16, 16);
+            for (jpeg, kept) in [(gray, space == b"GRAY"), (color, space == b"RGB ")] {
+                let p = parse_and_decode(&jpeg, false, &Limits::default()).unwrap();
+                assert_eq!(Meta::read(&jpeg, &p).icc, kept.then(|| icc.clone()));
+                let out = jpeg_to_jxl(&jpeg).unwrap();
+                assert!(out.reconstruction, "the JPEG has it either way");
+            }
         }
+    }
+
+    #[test]
+    fn an_empty_exif_segment_gets_no_box() {
+        let rgb = [128u8; 16 * 16 * 3];
+        let mut jpeg = crate::Encoder::new(80).encode_rgb(&rgb, 16, 16);
+        jpeg.splice(2..2, *b"\xFF\xE1\0\x08Exif\0\0");
+        let out = jpeg_to_jxl(&jpeg).unwrap();
+        assert!(out.reconstruction);
+        assert!(boxes(&out.data, "").iter().all(|b| b.0 != b"Exif"));
     }
 
     #[test]
