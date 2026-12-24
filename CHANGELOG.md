@@ -15,6 +15,9 @@ entries before it record development that preceded publication.
   scan only, as mainstream decoders do, and ignore a JFIF segment too
   short to hold its fields. Files with such segments further back, or
   with a cut-off one, could decode to other colors.
+- `jpeg_to_jxl` does not use a color profile that comes after the first
+  scan, as viewers of the JPEG do not either. The reconstruction data
+  still has it.
 
 ## 0.17.4
 

@@ -204,7 +204,11 @@ impl Meta {
             let marker = data[r.start + 1];
             let payload = &data[(r.start + 4).min(r.end)..r.end];
             if marker == 0xE2 {
-                icc_parts.extend(crate::meta::icc_part(payload));
+                // Viewers of the JPEG have settled its colors by the first
+                // scan, as `jpeg_icc_profile` does.
+                if r.start < p.scan_at {
+                    icc_parts.extend(crate::meta::icc_part(payload));
+                }
             } else if marker == 0xE1 && payload.starts_with(b"Exif\0\0") && payload.len() > 6 {
                 // (An Exif box with nothing in it is not readable.)
                 let agrees = crate::meta::exif_orientation(payload) == Some(orientation);
@@ -489,6 +493,30 @@ mod tests {
                 let out = jpeg_to_jxl(&jpeg).unwrap();
                 assert!(out.reconstruction, "the JPEG has it either way");
             }
+        }
+    }
+
+    #[test]
+    fn a_profile_after_the_first_scan_is_not_used() {
+        let icc = icc::test_profile(b"RGB ", 300);
+        let enc = || crate::Encoder::new(80).progressive(true);
+        let plain = enc().encode_rgb(&[90; 48 * 32 * 3], 48, 32);
+        let tagged = enc()
+            .icc_profile(&icc)
+            .encode_rgb(&[90; 48 * 32 * 3], 48, 32);
+        let image = JxlOptions::default().reconstruction(false);
+        let of = |j: &[u8]| jpeg_to_jxl_with(j, &image).unwrap().data;
+        assert_ne!(of(&plain), of(&tagged));
+        let mut app2 = b"ICC_PROFILE\0\x01\x01".to_vec();
+        app2.extend_from_slice(&icc);
+        for (file, want) in [(&plain, of(&plain)), (&tagged, of(&tagged))] {
+            let mut late = file[..file.len() - 2].to_vec();
+            late.extend_from_slice(&[0xFF, 0xE2]);
+            late.extend_from_slice(&(app2.len() as u16 + 2).to_be_bytes());
+            late.extend_from_slice(&app2);
+            late.extend_from_slice(&[0xFF, 0xD9]);
+            assert_eq!(of(&late), want);
+            assert!(jpeg_to_jxl(&late).unwrap().reconstruction);
         }
     }
 
