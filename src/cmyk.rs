@@ -61,9 +61,9 @@ pub struct CmykImage {
     /// Interleaved C, M, Y, K bytes, `width * height * 4`, exactly as the
     /// file stores them: not inverted, not color-managed.
     pub pixels: Vec<u8>,
-    /// The file's Adobe APP14 coding, `None` if it has no APP14 segment.
-    /// Hand this to [`Encoder::encode_cmyk`] to write the same convention
-    /// back.
+    /// The file's Adobe APP14 coding, `None` if it has no APP14 segment
+    /// before the first scan. Hand this to [`Encoder::encode_cmyk`] to
+    /// write the same convention back.
     pub adobe: Option<AdobeTransform>,
 }
 
@@ -557,6 +557,21 @@ mod tests {
             let mut m = j.clone();
             m[i] ^= (seed >> 17) as u8 | 1;
             let _ = decode_cmyk(&m);
+        }
+    }
+
+    #[test]
+    fn an_app14_after_the_first_scan_does_not_count() {
+        let src = vec![90u8; 32 * 24 * 4];
+        for adobe in [None, Some(AdobeTransform::Cmyk), Some(AdobeTransform::Ycck)] {
+            let j = Encoder::new(85).encode_cmyk(&src, 32, 24, adobe);
+            for transform in [0, 2] {
+                let mut late = j[..j.len() - 2].to_vec();
+                late.extend_from_slice(b"\xFF\xEE\0\x0EAdobe\0\x64\0\0\0\0");
+                late.extend_from_slice(&[transform, 0xFF, 0xD9]);
+                let (a, b) = (decode_cmyk(&j).unwrap(), decode_cmyk(&late).unwrap());
+                assert_eq!((a.adobe, a.pixels), (b.adobe, b.pixels));
+            }
         }
     }
 }

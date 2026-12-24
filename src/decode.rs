@@ -29,7 +29,7 @@ pub struct DecodedImage {
 /// they hold RGB directly, decided the conventional way: a JFIF
 /// segment means YCbCr; otherwise an Adobe APP14 with transform 0 means
 /// RGB; otherwise component ids `'R'`, `'G'`, `'B'` mean RGB; anything else
-/// is YCbCr. No color management: an embedded ICC profile is not applied.
+/// is YCbCr. Only segments before the first scan count. No color management: an embedded ICC profile is not applied.
 ///
 /// Returns `None` for four-component files (see
 /// [`decode_cmyk`](crate::decode_cmyk)), for anything that is not a
@@ -470,6 +470,57 @@ mod tests {
                     m <= 6 && mean < 0.6,
                     "{what} {w}x{h}: max {m} mean {mean:.3}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn color_is_settled_at_the_first_scan() {
+        const ADOBE_RGB: &[u8] = b"\xFF\xEE\0\x0EAdobe\0\x64\0\0\0\0\0";
+        const ADOBE_YCC: &[u8] = b"\xFF\xEE\0\x0EAdobe\0\x64\0\0\0\0\x01";
+        const JFIF: &[u8] = b"\xFF\xE0\0\x10JFIF\0\x01\x01\0\0\x01\0\x01\0\0";
+        const SHORT_JFIF: &[u8] = b"\xFF\xE0\0\x09JFIF\0\x01\x01";
+        for prog in [false, true] {
+            let j = Encoder::new(85)
+                .progressive(prog)
+                .encode_rgb(&test_rgb(160, 120), 160, 120);
+            let app0 = j.windows(5).position(|w| w == b"JFIF\0").unwrap() - 4;
+            let plain = [&j[..app0], &j[app0 + 18..]].concat();
+            // `first` after SOI, `late` right before EOI.
+            let file = |first: &[&[u8]], late: &[u8]| {
+                let end = plain.len() - 2;
+                [
+                    &plain[..2],
+                    &first.concat(),
+                    &plain[2..end],
+                    late,
+                    &plain[end..],
+                ]
+                .concat()
+            };
+            let px = |j: &[u8]| decode_jpeg(j).unwrap().pixels;
+            let ycc = px(&j);
+            let rgb = px(&file(&[ADOBE_RGB], b""));
+            assert_ne!(ycc, rgb);
+            for (first, late, want) in [
+                (&[][..], ADOBE_RGB, &ycc),
+                (&[ADOBE_YCC], ADOBE_RGB, &ycc),
+                (&[ADOBE_RGB], ADOBE_YCC, &rgb),
+                (&[ADOBE_RGB], JFIF, &rgb),
+                (&[ADOBE_RGB, JFIF], b"", &ycc),
+                (&[SHORT_JFIF, ADOBE_RGB], b"", &rgb),
+                (&[ADOBE_YCC, ADOBE_RGB], b"", &rgb),
+            ] {
+                let f = file(first, late);
+                assert!(px(&f) == *want, "{first:x?} then {late:x?}");
+                // The lossless functions keep it that way.
+                for g in [
+                    crate::optimize_jpeg(&f),
+                    crate::optimize_jpeg_baseline(&f),
+                    crate::strip_metadata(&f),
+                ] {
+                    assert!(px(&g.unwrap()) == *want, "{first:x?} then {late:x?}");
+                }
             }
         }
     }
