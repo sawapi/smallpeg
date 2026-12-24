@@ -292,9 +292,12 @@ pub(crate) struct Parsed {
     /// (`None` where no DQT defined one). Only the pixel decoder reads
     /// these; re-encoding copies the DQT bytes verbatim.
     pub(crate) qts: [Option<[u16; 64]>; 4],
-    /// Transform byte of an Adobe APP14 segment, if one is present.
+    /// Transform byte of the last Adobe APP14 segment before the first
+    /// scan, if there is one. Mainstream decoders settle how the
+    /// components are coded there; a later segment changes nothing.
     pub(crate) adobe: Option<u8>,
-    /// A JFIF APP0 segment is present.
+    /// A JFIF APP0 segment with all its 14 bytes of fields comes before
+    /// the first scan.
     pub(crate) jfif: bool,
     /// Frame component ids, in frame order.
     pub(crate) ids: Vec<u8>,
@@ -553,11 +556,13 @@ pub(crate) fn parse_and_decode(data: &[u8], any_ids: bool, limits: &Limits) -> O
             0xE0..=0xEF | 0xFE => {
                 // APPn / COM. Adobe APP14: "Adobe", version (2), flags0
                 // (2), flags1 (2), transform (1).
-                if marker == 0xEE && payload.len() >= 12 && payload.starts_with(b"Adobe") {
-                    adobe = Some(payload[11]);
-                }
-                if marker == 0xE0 && payload.starts_with(b"JFIF\0") {
-                    jfif = true;
+                if !seen_scan {
+                    if marker == 0xEE && payload.len() >= 12 && payload.starts_with(b"Adobe") {
+                        adobe = Some(payload[11]);
+                    }
+                    if marker == 0xE0 && payload.len() >= 14 && payload.starts_with(b"JFIF\0") {
+                        jfif = true;
+                    }
                 }
                 meta.push(seg_range);
             }

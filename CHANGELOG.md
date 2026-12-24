@@ -5,6 +5,12 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+- The decoders and `jpeg_to_jxl` decide how the colors are coded (YCbCr
+  or RGB, YCCK or CMYK) by the JFIF and Adobe segments before the first
+  scan only, as mainstream decoders do, and ignore a JFIF segment too
+  short to hold its fields. Files with such segments further back, or
+  with a cut-off one, could decode to other colors.
+
 ## 0.17.4
 
 Fixes from a review of the whole library, most of them for unusual files.
