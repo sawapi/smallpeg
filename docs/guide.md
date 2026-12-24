@@ -105,8 +105,8 @@ a progressive input is converted losslessly.
 `strip_metadata` removes EXIF (including GPS position), XMP, comments and
 data after the image, without touching the image data. It keeps the ICC
 profile and the orientation. To add metadata to new output, use
-`Encoder::icc_profile` and `Encoder::exif`; see
-[color-profiles.md](color-profiles.md) for why forwarding the profile
+`Encoder::icc_profile` (`jpeg_icc_profile` reads one from a JPEG) and
+`Encoder::exif`; see [color-profiles.md](color-profiles.md) for why forwarding the profile
 matters.
 
 ## CMYK
@@ -118,7 +118,11 @@ re-encoded without an RGB round trip:
 if let Some(img) = smallpeg::decode_cmyk(&cmyk_jpeg) {
     let (w, h) = (img.width / 2, img.height / 2);
     let small = smallpeg::resize_cmyk(&img.pixels, img.width, img.height, w, h);
-    let jpeg = smallpeg::Encoder::new(85).encode_cmyk(&small, w, h, img.adobe);
+    let mut enc = smallpeg::Encoder::new(85);
+    if let Some(icc) = smallpeg::jpeg_icc_profile(&cmyk_jpeg) {
+        enc = enc.icc_profile(&icc);
+    }
+    let jpeg = enc.encode_cmyk(&small, w, h, img.adobe);
 }
 ```
 

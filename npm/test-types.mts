@@ -10,6 +10,7 @@ import initDefault, {
   decode,
   encode,
   fitWithin,
+  iccProfile,
   info,
   init,
   initSync,
@@ -42,6 +43,12 @@ const b: Uint8Array<ArrayBuffer> = encode({ ...rgb, channels: 3 }, { quality: 90
 encode({ data: new Uint8Array(8), width: 2, height: 2, channels: 2 });
 // @ts-expect-error quality goes in the options object
 encode(rgb, 80);
+
+// A profile goes from one JPEG to the next, whether there is one or not.
+const icc: Bytes | undefined = iccProfile(jpeg);
+encode(rgb, { iccProfile: icc });
+// @ts-expect-error a profile is bytes, not a name
+encode(rgb, { iccProfile: "Display P3" });
 
 // Results that can fail say so.
 const maybe: Bytes | undefined = optimize(jpeg, { baseline: true });

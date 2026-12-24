@@ -1,5 +1,5 @@
 // Display P3: an ICC profile for it, built here from the standard's
-// numbers, and the APP2 segments that attach a profile to a JPEG.
+// numbers, and a test for pixels that need it.
 
 // The sRGB transfer function (to linear), which Display P3 shares.
 const lin = (v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
@@ -146,29 +146,4 @@ export function outsideSrgb(rgba) {
     }
   }
   return false;
-}
-
-/** `jpeg` with `icc` attached as APP2 ICC_PROFILE segments after any JFIF header. */
-export function withIcc(jpeg, icc) {
-  const head = new TextEncoder().encode("ICC_PROFILE\0");
-  const max = 65533 - head.length - 2;
-  const n = Math.ceil(icc.length / max);
-  const segs = [];
-  for (let k = 0; k < n; k++) {
-    const part = icc.subarray(k * max, (k + 1) * max);
-    const len = 2 + head.length + 2 + part.length;
-    segs.push(Uint8Array.of(0xff, 0xe2, len >> 8, len & 255), head, Uint8Array.of(k + 1, n), part);
-  }
-  let at = 2; // after SOI, and after an APP0 JFIF segment, which must come first
-  if (jpeg[2] === 0xff && jpeg[3] === 0xe0) at = 4 + ((jpeg[4] << 8) | jpeg[5]);
-  const total = jpeg.length + segs.reduce((s, x) => s + x.length, 0);
-  const out = new Uint8Array(total);
-  out.set(jpeg.subarray(0, at));
-  let p = at;
-  for (const s of segs) {
-    out.set(s, p);
-    p += s.length;
-  }
-  out.set(jpeg.subarray(at), p);
-  return out;
 }

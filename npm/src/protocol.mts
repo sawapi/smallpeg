@@ -53,6 +53,7 @@ export const names = [
   "optimize",
   "upright",
   "stripMetadata",
+  "iccProfile",
   "info",
   "decode",
   "applyOrientation",

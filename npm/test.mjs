@@ -64,6 +64,32 @@ function run(lib, name) {
   const clean = lib.stripMetadata(a);
   assert.deepEqual(lib.decode(clean).data, lib.decode(a).data);
 
+  // A color profile is read back as it was attached, for every kind of
+  // image, and does not touch the pixels.
+  assert.equal(lib.iccProfile(a), undefined);
+  const icc = new Uint8Array(70000).map((_, i) => i * 7); // two segments
+  for (const ch of [1, 3, 4]) {
+    const image = { data: gradient(width, height, ch), width, height };
+    const tagged = lib.encode(image, { iccProfile: icc });
+    assert.deepEqual(lib.iccProfile(tagged), icc);
+    assert.deepEqual(lib.decode(tagged).data, lib.decode(lib.encode(image)).data);
+    assert.deepEqual(lib.iccProfile(lib.stripMetadata(tagged)), icc);
+    assert.deepEqual(lib.encode(image, { iccProfile: lib.iccProfile(tagged) }), tagged);
+  }
+  assert.equal(icc.length, 70000, "the profile is copied, not taken");
+  assert.deepEqual(lib.encode(rgb, { iccProfile: undefined }), a);
+  assert.deepEqual(lib.iccProfile(lib.encode(rgb, { iccProfile: icc.subarray(5, 9) })), icc.slice(5, 9));
+  assert.equal(lib.iccProfile(new Uint8Array(0)), undefined);
+  assert.throws(() => lib.iccProfile("abc"), TypeError);
+  for (const bad of [null, "sRGB", [1, 2], icc.buffer]) {
+    assert.throws(() => lib.encode(rgb, { iccProfile: bad }), TypeError);
+  }
+  for (const n of [0, 255 * 65519 + 1]) {
+    assert.throws(() => lib.encode(rgb, { iccProfile: new Uint8Array(n) }), RangeError);
+  }
+  const largest = new Uint8Array(255 * 65519).fill(1);
+  assert.equal(lib.iccProfile(lib.encode(rgb, { iccProfile: largest })).length, largest.length);
+
   // upright: an EXIF orientation of 6 (turn 90 degrees clockwise) is
   // applied to the image, and the tag becomes 1.
   const exif = [0x45, 0x78, 0x69, 0x66, 0, 0, 0x4d, 0x4d, 0, 42, 0, 0, 0, 8, 0, 1,

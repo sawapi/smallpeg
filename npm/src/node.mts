@@ -38,7 +38,8 @@ export type {
  * white.
  *
  * @throws {RangeError} if the data length does not match the dimensions,
- * or `quality` is not an integer from 1 to 100.
+ * `quality` is not an integer from 1 to 100, or `iccProfile` is empty or
+ * over 16,707,345 bytes, more than a JPEG holds.
  * @throws {TypeError} for arguments of the wrong kind.
  * @throws {Error} if a dimension is above 65535.
  */
@@ -63,6 +64,13 @@ export const upright: Api["upright"] = api.upright;
  * `undefined` if the file cannot be parsed.
  */
 export const stripMetadata: Api["stripMetadata"] = api.stripMetadata;
+/**
+ * Read a JPEG's embedded ICC color profile, as the file has it. Pass it to
+ * `encode` as the `iccProfile` option when what `decode` returned is
+ * encoded again, so the colors stay right. `undefined` if the file has none, or
+ * not a whole one.
+ */
+export const iccProfile: Api["iccProfile"] = api.iccProfile;
 /**
  * Read a JPEG's frame header without decoding it. `undefined` if the bytes
  * are not a JPEG this library understands.

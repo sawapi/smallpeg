@@ -53,6 +53,96 @@ pub(crate) fn exif_orientation_at(app1: &[u8]) -> Option<(u8, usize, bool)> {
     None
 }
 
+/// An APP2 payload's part of an ICC profile: its number, the number of
+/// parts, and its bytes. `None` for other segments and for empty parts.
+pub(crate) fn icc_part(app2: &[u8]) -> Option<(u8, u8, &[u8])> {
+    match app2.strip_prefix(b"ICC_PROFILE\0")? {
+        [seq, count, part @ ..] if !part.is_empty() => Some((*seq, *count, part)),
+        _ => None,
+    }
+}
+
+/// The profile its parts make up, in any order. Only a whole one: parts
+/// numbered 1 to n, each once, all saying n. Many decoders ignore anything
+/// else, though some are more forgiving.
+pub(crate) fn join_icc(parts: &[(u8, u8, &[u8])]) -> Option<Vec<u8>> {
+    let n = u8::try_from(parts.len()).ok().filter(|&n| n > 0)?;
+    // n parts, and each of 1 to n among them: so each is there once.
+    // (Looked up rather than sorted: there are few, and sorting is a lot
+    // of code for the WebAssembly build.)
+    let mut icc = Vec::with_capacity(parts.iter().map(|p| p.2.len()).sum());
+    for want in 1..=n {
+        let part = parts.iter().find(|p| (p.0, p.1) == (want, n))?;
+        icc.extend_from_slice(part.2);
+    }
+    Some(icc)
+}
+
+/// Read a JPEG's embedded ICC color profile, without decoding anything.
+///
+/// The decoders return pixels in the file's own color space and leave the
+/// profile aside. Hand it to [`Encoder::icc_profile`](crate::Encoder::icc_profile)
+/// when those pixels are encoded again, or the colors of a Display P3
+/// photo (an iPhone's, for example) shift:
+///
+/// ```
+/// # let photo = smallpeg::Encoder::new(80)
+/// #     .icc_profile(b"a profile")
+/// #     .encode_rgb(&[90; 16 * 16 * 3], 16, 16);
+/// # fn half(photo: &[u8]) -> Option<Vec<u8>> {
+/// let img = smallpeg::decode_jpeg(photo)?;
+/// let (w, h) = (img.width / 2, img.height / 2);
+/// # assert_eq!(img.channels, 3);
+/// let small = smallpeg::resize_rgb_linear(&img.pixels, img.width, img.height, w, h);
+///
+/// let mut enc = smallpeg::Encoder::new(80);
+/// if let Some(icc) = smallpeg::jpeg_icc_profile(photo) {
+///     enc = enc.icc_profile(&icc);
+/// }
+/// let jpeg = enc.encode_rgb(&small, w, h);
+/// # assert_eq!(smallpeg::jpeg_icc_profile(&jpeg).unwrap(), b"a profile");
+/// # Some(jpeg)
+/// # }
+/// # half(&photo).unwrap();
+/// ```
+///
+/// It fits the pixels as they were decoded, not after a conversion to
+/// another color space or to gray; that of a four-component file describes
+/// CMYK. The bytes are returned as the file has them; whether they are a
+/// valid profile is not checked. A profile split over several segments is put
+/// together. `None` when there is no profile before the first scan, when
+/// parts of it are missing or repeated, and for input that is not a
+/// well-formed marker sequence up to there. Takes untrusted input and
+/// never panics; the result is never larger than the input.
+pub fn jpeg_icc_profile(jpeg: &[u8]) -> Option<Vec<u8>> {
+    if !jpeg.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+    let mut parts = Vec::new();
+    let mut pos = 2usize;
+    loop {
+        let (marker, after) = next_marker(jpeg, pos)?;
+        match marker {
+            0xDA => return join_icc(&parts),
+            0xD8 | 0xD9 => return None,
+            0x01 | 0xD0..=0xD7 => {
+                pos = after;
+                continue;
+            }
+            _ => {}
+        }
+        let len = u16::from_be_bytes([*jpeg.get(after)?, *jpeg.get(after + 1)?]) as usize;
+        let payload = jpeg.get(after + 2..after + len)?;
+        if marker == 0xE2 {
+            parts.extend(icc_part(payload));
+            if parts.len() > 255 {
+                return None; // more than can be numbered
+            }
+        }
+        pos = after + len;
+    }
+}
+
 /// A minimal big-endian TIFF stream holding only an Orientation tag.
 fn orientation_tiff(o: u8) -> [u8; 26] {
     [
@@ -436,6 +526,103 @@ mod tests {
             .encode_rgb(&test_rgb(160, 120), 160, 120);
         let s = strip_metadata(&p).unwrap();
         assert_eq!(decode_jpeg(&s).unwrap(), decode_jpeg(&p).unwrap());
+    }
+
+    #[test]
+    fn icc_profile_reads_back() {
+        let rgb = test_rgb(24, 16);
+        let plain = Encoder::new(80).encode_rgb(&rgb, 24, 16);
+        assert_eq!(jpeg_icc_profile(&plain), None);
+        // One part, a part filled exactly, and three.
+        for n in [1u32, 548, 65519, 65520, 150_000] {
+            let icc: Vec<u8> = (0..n).map(|i| (i * 7 % 251) as u8).collect();
+            for prog in [false, true] {
+                let j = Encoder::new(80)
+                    .progressive(prog)
+                    .exif(&tiff_le(6))
+                    .icc_profile(&icc)
+                    .encode_rgb(&rgb, 24, 16);
+                assert!(jpeg_icc_profile(&j).as_ref() == Some(&icc), "{n}");
+                for out in [optimize_jpeg(&j), strip_metadata(&j)] {
+                    assert!(
+                        jpeg_icc_profile(&out.unwrap()).as_ref() == Some(&icc),
+                        "{n}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn icc_profile_takes_whole_profiles_only() {
+        let plain = Encoder::new(80).encode_rgb(&test_rgb(24, 16), 24, 16);
+        let part = |seq: u8, count: u8, data: &[u8]| {
+            let mut p = b"ICC_PROFILE\0".to_vec();
+            p.extend_from_slice(&[seq, count]);
+            p.extend_from_slice(data);
+            p
+        };
+        // Written in the order given.
+        let read = |parts: &[Vec<u8>]| {
+            let j = parts
+                .iter()
+                .fold(plain.clone(), |j, p| insert_before_dqt(&j, 0xE2, p));
+            jpeg_icc_profile(&j)
+        };
+        let (a, b) = (part(1, 2, b"one "), part(2, 2, b"two"));
+        assert_eq!(read(&[a.clone(), b.clone()]).unwrap(), b"one two");
+        assert_eq!(read(&[b.clone(), a.clone()]).unwrap(), b"one two");
+        // Other APP2 segments do not get in the way.
+        let mpf = b"MPF\0MM\0*".to_vec();
+        assert_eq!(read(&[a.clone(), mpf, b.clone()]).unwrap(), b"one two");
+        for bad in [
+            vec![a.clone()],
+            vec![b.clone()],
+            vec![a.clone(), a.clone()],
+            vec![a.clone(), b.clone(), b.clone()],
+            vec![a.clone(), part(2, 3, b"two")],
+            vec![part(0, 1, b"zero")],
+            vec![part(1, 0, b"none")],
+            vec![part(1, 1, b"")],
+            vec![b"ICC_PROFILE\0".to_vec()],
+        ] {
+            assert_eq!(read(&bad), None, "{bad:?}");
+        }
+        // As many parts as can be numbered, last first, and one more.
+        // (The 7 keeps count and data from reading as the DQT marker that
+        // `insert_before_dqt` looks for.)
+        let mut many: Vec<_> = (1..=255).rev().map(|i| part(i, 255, &[7, i])).collect();
+        let want: Vec<u8> = (1..=255).flat_map(|i| [7, i]).collect();
+        assert_eq!(read(&many).unwrap(), want);
+        many.push(part(255, 255, b"x"));
+        assert_eq!(read(&many), None);
+        // Fill bytes before a segment.
+        let j = insert_before_dqt(&plain, 0xE2, &part(1, 1, b"icc"));
+        let at = j.windows(2).position(|w| w == [0xFF, 0xE2]).unwrap();
+        let filled = [&j[..at], &[0xFF; 3], &j[at..]].concat();
+        assert_eq!(jpeg_icc_profile(&filled).unwrap(), b"icc");
+        // A CMYK file's.
+        let cmyk =
+            Encoder::new(80)
+                .icc_profile(b"cmyk")
+                .encode_cmyk(&[90; 16 * 16 * 4], 16, 16, None);
+        assert_eq!(jpeg_icc_profile(&cmyk).unwrap(), b"cmyk");
+        // After the first scan it does not count.
+        let mut late = plain[..plain.len() - 2].to_vec();
+        segment(&mut late, 0xE2, &part(1, 1, b"late"));
+        late.extend_from_slice(&[0xFF, 0xD9]);
+        assert_eq!(jpeg_icc_profile(&late), None);
+
+        // Cut off or damaged anywhere: never a panic.
+        let j = insert_before_dqt(&insert_before_dqt(&plain, 0xE2, &a), 0xE2, &b);
+        for n in 0..j.len() {
+            let _ = jpeg_icc_profile(&j[..n]);
+            for v in [0, 1, 0xFF] {
+                let mut m = j.clone();
+                m[n] = v;
+                let _ = jpeg_icc_profile(&m);
+            }
+        }
     }
 
     #[test]

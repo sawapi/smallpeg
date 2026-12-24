@@ -203,8 +203,8 @@ impl Meta {
         for r in &p.meta {
             let marker = data[r.start + 1];
             let payload = &data[(r.start + 4).min(r.end)..r.end];
-            if marker == 0xE2 && payload.len() > 14 && payload.starts_with(b"ICC_PROFILE\0") {
-                icc_parts.push((payload[12], payload[13], &payload[14..]));
+            if marker == 0xE2 {
+                icc_parts.extend(crate::meta::icc_part(payload));
             } else if marker == 0xE1 && payload.starts_with(b"Exif\0\0") && payload.len() > 6 {
                 // (An Exif box with nothing in it is not readable.)
                 let agrees = crate::meta::exif_orientation(payload) == Some(orientation);
@@ -219,25 +219,11 @@ impl Meta {
                 xmp = Some(payload[29..].to_vec());
             }
         }
-        icc_parts.sort_by_key(|&(seq, _, _)| seq);
-        // Only a whole profile: chunks numbered 1 to n, each once, all
-        // saying n, and a profile that describes the image. Most viewers of
-        // the JPEG ignore anything else, and so does the output (sRGB); the
-        // reconstruction data still has it.
-        let n = icc_parts.len();
-        let whole = n > 0
-            && icc_parts
-                .iter()
-                .enumerate()
-                .all(|(i, &(seq, count, _))| seq as usize == i + 1 && count as usize == n);
-        let icc = whole
-            .then(|| -> Vec<u8> {
-                icc_parts
-                    .iter()
-                    .flat_map(|&(_, _, d)| d.iter().copied())
-                    .collect()
-            })
-            .filter(|icc| icc::describes(icc, p.comps.len()));
+        // Only a whole profile, and one that describes the image. Many
+        // viewers of the JPEG ignore anything else, and so does the output
+        // (sRGB); the reconstruction data still has it.
+        let icc =
+            crate::meta::join_icc(&icc_parts).filter(|icc| icc::describes(icc, p.comps.len()));
         Meta {
             icc,
             orientation,

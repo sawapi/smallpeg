@@ -1,6 +1,6 @@
 // Runs the npm package's browser entry off the main thread.
 import { init, encode, optimize, stripMetadata, fitWithin, resize } from "./pkg/dist/web.mjs";
-import { displayP3Profile, withIcc } from "./p3.js";
+import { displayP3Profile } from "./p3.js";
 
 let p3Profile;
 
@@ -42,9 +42,9 @@ function compress({ input, width, height, quality, fullChroma, maxSide, p3 }) {
     const [w, h] = fitWithin(width, height, maxSide, maxSide);
     if (w !== width || h !== height) image = resize(image, w, h, { linear: true });
   }
-  const jpeg = encode(image, { quality, fullColor: fullChroma });
   // Display P3 pixels need their profile, or they are read as sRGB.
-  return p3 ? withIcc(jpeg, (p3Profile ??= displayP3Profile())) : jpeg;
+  const iccProfile = p3 ? (p3Profile ??= displayP3Profile()) : undefined;
+  return encode(image, { quality, fullColor: fullChroma, iccProfile });
 }
 
 onmessage = async ({ data }) => {

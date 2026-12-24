@@ -82,7 +82,11 @@
 //! let img = smallpeg::decode_cmyk(&src).expect("a four-component JPEG");
 //! let (w, h) = (img.width / 2, img.height / 2);
 //! let small = smallpeg::resize_cmyk(&img.pixels, img.width, img.height, w, h);
-//! let jpeg = smallpeg::Encoder::new(85).encode_cmyk(&small, w, h, img.adobe);
+//! let mut enc = smallpeg::Encoder::new(85);
+//! if let Some(icc) = smallpeg::jpeg_icc_profile(&src) {
+//!     enc = enc.icc_profile(&icc);
+//! }
+//! let jpeg = enc.encode_cmyk(&small, w, h, img.adobe);
 //! # assert_eq!(smallpeg::decode_cmyk(&jpeg).unwrap().adobe, img.adobe);
 //! ```
 //!
@@ -94,9 +98,10 @@
 //! decoders then read it as sRGB. Pixels in another space (Display P3 is
 //! the usual case: iPhone photos, macOS screenshots and renders) come out
 //! with visibly shifted colors unless the source's profile is forwarded or
-//! the pixels are converted to sRGB first. Most image decoding crates hand
-//! back raw pixels and leave the profile aside, so it is easy to drop by
-//! accident. [`optimize_jpeg`] is unaffected: it keeps the input's APPn
+//! the pixels are converted to sRGB first. The decoders here, like most
+//! image decoding crates, hand back raw pixels and leave the profile aside,
+//! so it is easy to drop by accident; [`jpeg_icc_profile`] reads it from
+//! the source JPEG. [`optimize_jpeg`] is unaffected: it keeps the input's APPn
 //! segments as they are.
 //!
 //! # Panics
@@ -138,7 +143,7 @@ pub use cmyk::{AdobeTransform, CmykImage, decode_cmyk, decode_cmyk_with};
 pub use decode::{DecodedImage, decode_jpeg, decode_jpeg_with};
 #[cfg(feature = "jxl")]
 pub use jxl::{JxlOptions, JxlOutput, jpeg_to_jxl, jpeg_to_jxl_with};
-pub use meta::{apply_orientation, strip_metadata};
+pub use meta::{apply_orientation, jpeg_icc_profile, strip_metadata};
 pub use optimize::{
     JpegInfo, Limits, jpeg_info, optimize_jpeg, optimize_jpeg_baseline,
     optimize_jpeg_baseline_with, optimize_jpeg_with,
@@ -446,8 +451,9 @@ impl Encoder {
     ///
     /// ```
     /// # let (rgb, width, height) = (vec![0u8; 16 * 16 * 3], 16u32, 16u32);
-    /// // e.g. the profile your image decoder read from the source file
-    /// let source_icc: Option<Vec<u8>> = None;
+    /// # let source_jpeg: &[u8] = &[];
+    /// // or the profile your image decoder read from another kind of file
+    /// let source_icc = smallpeg::jpeg_icc_profile(source_jpeg);
     ///
     /// let mut enc = smallpeg::Encoder::new(85);
     /// if let Some(icc) = &source_icc {
