@@ -286,7 +286,8 @@ about 10% smaller. The color profile, Exif and XMP carry over
 (`stripMetadata` first removes Exif and XMP). A color profile that is
 damaged, for another kind of image or of a kind some decoders cannot use
 stays only in the reconstruction data, as they would refuse the file for
-it.
+it. So does one that comes after the first scan, where viewers seldom
+look.
 
 - `reconstruction` (option, default true): include what a decoder needs
   to rebuild the JPEG file itself. A few hundred bytes for most files,
