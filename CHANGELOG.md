@@ -5,6 +5,11 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+- New: `jpeg_icc_profile` reads the color profile of a JPEG, to hand to
+  `Encoder::icc_profile` when its pixels are encoded again. On npm,
+  `iccProfile(jpeg)` and the `iccProfile` option of `encode`, which could
+  not attach a profile before. The examples that shrink a photo use them:
+  as they were, they changed the colors of Display P3 photos.
 - The decoders and `jpeg_to_jxl` decide how the colors are coded (YCbCr
   or RGB, YCCK or CMYK) by the JFIF and Adobe segments before the first
   scan only, as mainstream decoders do, and ignore a JFIF segment too

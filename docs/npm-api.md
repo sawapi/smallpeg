@@ -64,6 +64,12 @@ white.
 - `quality`: integer 1 to 100, default 80.
 - `fullColor`: keep chroma at full resolution (4:4:4) instead of halving
   it (4:2:0). Sharper colored text and lines, larger files. Default false.
+- `iccProfile`: the bytes of an ICC color profile to embed. Without one,
+  the pixels are read as sRGB. When they come from `decode`, pass what
+  [`iccProfile`](#iccprofilejpeg) returns for the same JPEG. Do not pass
+  it with pixels read from a canvas, which the browser has already
+  converted (to sRGB by default), or with color turned to gray. Empty, or over
+  16,707,345 bytes (more than a JPEG holds), is a `RangeError`.
 
 ## `optimize(jpeg, options?)`
 
@@ -103,6 +109,16 @@ Remove EXIF (including GPS position), XMP, thumbnails, comments, other
 metadata and anything after the end of the image, without touching the
 image data. Keeps the color profile and orientation.
 Returns `undefined` if the file cannot be parsed.
+
+## `iccProfile(jpeg)`
+
+Read the embedded ICC color profile, or `undefined` if there is none or
+parts of it are missing. `decode` returns pixels in the file's own color
+space, without the profile; pass it on to `encode`, or the colors of a
+Display P3 photo (an iPhone's, for example) shift. The bytes are returned
+as the file has them, without checking that they are a valid profile. A
+CMYK file's profile is returned too, though `decode` does not take such
+a file; it is of no use for RGB pixels.
 
 ## `info(jpeg)`
 
@@ -331,13 +347,16 @@ without being copied to the worker.
 ## Example: shrink a photo for upload
 
 ```js
-import { decode, info, applyOrientation, fitWithin, resize, encode } from "smallpeg";
+import { decode, info, iccProfile, applyOrientation, fitWithin, resize, encode } from "smallpeg";
 
 function shrink(jpeg, maxSide = 1600) {
   const img = decode(jpeg);
   if (!img) return undefined;
   const upright = applyOrientation(img, info(jpeg).orientation);
   const [w, h] = fitWithin(upright.width, upright.height, maxSide, maxSide);
-  return encode(resize(upright, w, h, { linear: true }), { quality: 80 });
+  return encode(resize(upright, w, h, { linear: true }), {
+    quality: 80,
+    iccProfile: iccProfile(jpeg), // keeps the colors of a Display P3 photo
+  });
 }
 ```

@@ -41,6 +41,15 @@ export interface EncodeOptions {
    * sharper colored text and lines, larger files. Default false.
    */
   fullColor?: boolean | undefined;
+  /**
+   * An ICC color profile to embed, which says what the pixels' colors
+   * mean. Without one they are read as sRGB. When the pixels come from
+   * `decode(jpeg)`, pass `iccProfile(jpeg)`, or the colors of a Display P3
+   * photo (an iPhone's, for example) shift. Not for pixels read from a
+   * canvas, which the browser has already converted (to sRGB by default),
+   * nor for color turned to gray. Default none.
+   */
+  iccProfile?: Uint8Array | undefined;
 }
 
 /** Options for `optimize`. */
@@ -116,10 +125,12 @@ export interface Bindings {
     channels: number,
     quality?: number | null,
     full_color?: boolean | null,
+    icc?: Uint8Array | null,
   ) => Uint8Array;
   optimize: (jpeg: Uint8Array, baseline: boolean) => Uint8Array | undefined;
   upright: (jpeg: Uint8Array) => Uint8Array | undefined;
   strip_metadata: (jpeg: Uint8Array) => Uint8Array | undefined;
+  icc_profile: (jpeg: Uint8Array) => Uint8Array | undefined;
   info: (jpeg: Uint8Array) => GlueInfo | undefined;
   decode: (jpeg: Uint8Array) => GlueImage | undefined;
   apply_orientation: (
@@ -168,6 +179,7 @@ export interface Api {
   optimize(jpeg: Uint8Array, options?: OptimizeOptions): Bytes | undefined;
   upright(jpeg: Uint8Array): Bytes | undefined;
   stripMetadata(jpeg: Uint8Array): Bytes | undefined;
+  iccProfile(jpeg: Uint8Array): Bytes | undefined;
   info(jpeg: Uint8Array): JpegInfo | undefined;
   decode(jpeg: Uint8Array): Image | undefined;
   applyOrientation(image: ImageInput, orientation: number): Image;
@@ -191,6 +203,12 @@ const MAX_PIXELS = 100_000_000;
 
 /** Largest resize width or height, as for a JPEG. */
 const MAX_SIDE = 65535;
+
+/**
+ * Largest ICC profile a JPEG holds: 255 segments of 65,519 bytes. The
+ * encoder leaves out a larger one (and an empty one) without a word.
+ */
+const MAX_ICC = 255 * 65519;
 
 /** A value for an error message: strings quoted, everything else as is. */
 export function show(v: unknown): string {
@@ -245,6 +263,18 @@ function flag(value: unknown, name: string): boolean {
     throw new TypeError(`smallpeg: ${name} must be a boolean, got ${show(value)}`);
   }
   return value;
+}
+
+/** The `iccProfile` option; left out means none. */
+function profile(icc: unknown): Uint8Array | undefined {
+  if (icc === undefined) return undefined;
+  if (!(icc instanceof Uint8Array)) {
+    throw new TypeError(`smallpeg: iccProfile must be a Uint8Array, got ${show(icc)}`);
+  }
+  if (icc.length < 1 || icc.length > MAX_ICC) {
+    throw new RangeError(`smallpeg: iccProfile must be 1 to ${MAX_ICC} bytes long, got ${icc.length}`);
+  }
+  return icc;
 }
 
 /** The glue's byte results are copies out of WebAssembly memory. */
@@ -303,7 +333,7 @@ export function makeApi(glue: Bindings, ensureReady: () => void = () => {}): Api
     const args = unpack(image);
     const o = opts(options);
     const quality = o.quality === undefined ? undefined : int("quality", o.quality, 1, 100);
-    return owned(glue.encode(...args, quality, flag(o.fullColor, "fullColor")));
+    return owned(glue.encode(...args, quality, flag(o.fullColor, "fullColor"), profile(o.iccProfile)));
   }
 
   function optimize(jpeg: Uint8Array, options?: OptimizeOptions): Bytes | undefined {
@@ -322,6 +352,12 @@ export function makeApi(glue: Bindings, ensureReady: () => void = () => {}): Api
   function stripMetadata(jpeg: Uint8Array): Bytes | undefined {
     ensureReady();
     const out = glue.strip_metadata(jpegBytes(jpeg));
+    return out && owned(out);
+  }
+
+  function iccProfile(jpeg: Uint8Array): Bytes | undefined {
+    ensureReady();
+    const out = glue.icc_profile(jpegBytes(jpeg));
     return out && owned(out);
   }
 
@@ -406,5 +442,5 @@ export function makeApi(glue: Bindings, ensureReady: () => void = () => {}): Api
     return [w!, h!];
   }
 
-  return { encode, optimize, upright, stripMetadata, info, decode, applyOrientation, resize, crop, fitWithin };
+  return { encode, optimize, upright, stripMetadata, iccProfile, info, decode, applyOrientation, resize, crop, fitWithin };
 }

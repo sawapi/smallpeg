@@ -99,8 +99,10 @@ fn check_channels(channels: u32) -> Result<(), JsError> {
     }
 }
 
-/// Encode pixels; 4 channels are RGBA, flattened onto white.
+/// Encode pixels; 4 channels are RGBA, flattened onto white. The TypeScript
+/// layer checks that `icc`, a color profile, is of a size that fits.
 #[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
 pub fn encode(
     pixels: &[u8],
     width: u32,
@@ -108,6 +110,7 @@ pub fn encode(
     channels: u32,
     quality: Option<u8>,
     full_color: Option<bool>,
+    icc: Option<Vec<u8>>,
 ) -> Result<Vec<u8>, JsError> {
     check_channels(channels)?;
     check_pixels(pixels.len(), width, height, channels)?;
@@ -121,7 +124,10 @@ pub fn encode(
     } else {
         smallpeg::Sampling::S420
     };
-    let enc = smallpeg::Encoder::new(quality.unwrap_or(DEFAULT_QUALITY)).sampling(sampling);
+    let mut enc = smallpeg::Encoder::new(quality.unwrap_or(DEFAULT_QUALITY)).sampling(sampling);
+    if let Some(icc) = icc {
+        enc = enc.icc_profile(&icc);
+    }
     Ok(match channels {
         1 => enc.encode_gray(pixels, width, height),
         3 => enc.encode_rgb(pixels, width, height),
@@ -156,6 +162,11 @@ pub fn upright(jpeg: &[u8]) -> Option<Vec<u8>> {
 #[wasm_bindgen]
 pub fn strip_metadata(jpeg: &[u8]) -> Option<Vec<u8>> {
     smallpeg::strip_metadata(jpeg)
+}
+
+#[wasm_bindgen]
+pub fn icc_profile(jpeg: &[u8]) -> Option<Vec<u8>> {
+    smallpeg::jpeg_icc_profile(jpeg)
 }
 
 #[wasm_bindgen]

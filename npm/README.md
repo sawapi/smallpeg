@@ -67,10 +67,11 @@ const jpeg = await smallpeg.encode(ctx.getImageData(0, 0, w, h));
 
 | Function | Returns |
 |---|---|
-| `encode(image, { quality, fullColor })` | JPEG bytes |
+| `encode(image, { quality, fullColor, iccProfile })` | JPEG bytes |
 | `optimize(jpeg, { baseline })` | Re-coded JPEG with identical pixels, or `undefined` |
 | `upright(jpeg)` | JPEG turned upright losslessly, or `undefined` |
 | `stripMetadata(jpeg)` | JPEG without metadata, or `undefined` |
+| `iccProfile(jpeg)` | The embedded color profile, or `undefined` |
 | `info(jpeg)` | `{ width, height, components, progressive, orientation }`, or `undefined` |
 | `decode(jpeg)` | Image (gray or RGB), or `undefined` |
 | `applyOrientation(image, orientation)` | Upright image |

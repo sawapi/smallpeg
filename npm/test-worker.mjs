@@ -37,6 +37,11 @@ export async function testWorker(web, jpeg) {
     const same = async (fn, ...args) =>
       assert.deepEqual(await w.api[fn](...args), web[fn](...args), `${fn} through the worker`);
     await same("encode", rgb, { quality: 90 });
+    const icc = new Uint8Array(600).map((_, i) => i);
+    await same("encode", rgb, { iccProfile: icc.subarray(10, 500) });
+    await same("iccProfile", web.encode(rgb, { iccProfile: icc }));
+    await same("iccProfile", jpeg);
+    assert.equal(icc.byteLength, 600);
     await same("optimize", jpeg, { baseline: true });
     await same("upright", jpeg);
     await same("stripMetadata", jpeg);

@@ -231,7 +231,8 @@ let jpeg: Vec&lt;u8&gt; = smallpeg::Encoder::new(80).encode_rgb(&amp;rgb, width,
 let jpeg = smallpeg::Encoder::new(85)
     .sampling(smallpeg::Sampling::S444)
     .encode_rgb(&amp;rgb, width, height);</code></pre>
-          <pre role="tabpanel" id="ex-photo" aria-labelledby="tab-photo" hidden><code><span class="c">// turn it upright, fit it in 1600 px, write a new JPEG without the EXIF</span>
+          <pre role="tabpanel" id="ex-photo" aria-labelledby="tab-photo" hidden><code><span class="c">// turn it upright, fit it in 1600 px, write a new JPEG without the EXIF
+// but with its color profile, so a Display P3 photo keeps its colors</span>
 fn shrink(photo: &amp;[u8]) -&gt; Option&lt;Vec&lt;u8&gt;&gt; {
     let info = smallpeg::jpeg_info(photo)?;
     let img = smallpeg::decode_jpeg(photo)?;
@@ -239,7 +240,10 @@ fn shrink(photo: &amp;[u8]) -&gt; Option&lt;Vec&lt;u8&gt;&gt; {
         &amp;img.pixels, img.width, img.height, img.channels as usize, info.orientation,
     );
     let (nw, nh) = smallpeg::fit_within(w, h, 1600, 1600);
-    let enc = smallpeg::Encoder::new(80);
+    let mut enc = smallpeg::Encoder::new(80);
+    if let Some(icc) = smallpeg::jpeg_icc_profile(photo) {
+        enc = enc.icc_profile(&amp;icc);
+    }
     Some(if img.channels == 1 {
         enc.encode_gray(&amp;smallpeg::resize_gray_linear(&amp;px, w, h, nw, nh), nw, nh)
     } else {
