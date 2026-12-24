@@ -130,8 +130,8 @@ the frame size declared in the header, not the file size, so for input you
 do not control, check `jpeg_info` first or pass a `Limits` to the `_with`
 variants (`decode_jpeg_with`, `optimize_jpeg_with`, `upright_jpeg_with`, ...). `Limits` caps the
 frame's pixel count (100 megapixels by default) and the number of
-progressive scans. `optimize_jpeg`, which shares the decoders' parsing, is fuzzed weekly
-in CI.
+progressive scans. All of them, and the experimental `jpeg_to_jxl`, are fuzzed
+weekly in CI.
 
 ## JPEG XL (experimental)
 

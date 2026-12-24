@@ -1,22 +1,33 @@
 //! Coverage-guided fuzz of the hostile-input surface: no entry point that
-//! takes JPEG bytes may panic, whatever the bytes. (Validity of the Some()
-//! outputs is covered by the pixel-identity oracles in the test suite and
-//! the third-party roundtrip harness.)
+//! takes JPEG bytes may panic, whatever the bytes, and the lossless ones
+//! must keep the pixels. Start it from `seeds/`: random bytes rarely get
+//! past the headers.
 #![no_main]
 use libfuzzer_sys::fuzz_target;
+use smallpeg::Limits;
+
+/// Decoded pixels: gray or RGB, or the four stored channels.
+fn pixels(data: &[u8], limits: &Limits) -> Option<Vec<u8>> {
+    let rgb = smallpeg::decode_jpeg_with(data, limits).map(|i| i.pixels);
+    rgb.or_else(|| smallpeg::decode_cmyk_with(data, limits).map(|i| i.pixels))
+}
 
 fuzz_target!(|data: &[u8]| {
     let _ = smallpeg::jpeg_info(data);
-    let _ = smallpeg::strip_metadata(data);
-    let _ = smallpeg::optimize_jpeg(data);
-    let _ = smallpeg::optimize_jpeg_baseline(data);
-    // The pixel stage (IDCT, upsampling, color conversion) too. A pixel
-    // budget keeps single runs well inside the fuzzer's RSS limit.
-    let limits = smallpeg::Limits::default().max_pixels(1 << 22);
+    // A pixel budget keeps single runs fast and well inside the fuzzer's
+    // memory limit.
+    let limits = Limits::default().max_pixels(1 << 18);
+    let before = pixels(data, &limits);
+    let stripped = smallpeg::strip_metadata(data);
+    let optimized = smallpeg::optimize_jpeg_with(data, &limits);
+    let baseline = smallpeg::optimize_jpeg_baseline_with(data, &limits);
+    assert_eq!(optimized.is_some(), baseline.is_some());
+    // (A file without quantization tables can be re-coded, not decoded.)
+    for out in [stripped, optimized, baseline].into_iter().flatten() {
+        assert!(pixels(&out, &limits) == before, "pixels changed");
+    }
     // Turned output must itself be a JPEG the parser accepts.
     if let Some(up) = smallpeg::upright_jpeg_with(data, &limits) {
-        assert!(smallpeg::optimize_jpeg(&up).is_some());
+        assert!(smallpeg::optimize_jpeg_with(&up, &limits).is_some());
     }
-    let _ = smallpeg::decode_jpeg_with(data, &limits);
-    let _ = smallpeg::decode_cmyk_with(data, &limits);
 });
