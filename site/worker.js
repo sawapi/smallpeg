@@ -53,6 +53,7 @@ onmessage = async ({ data }) => {
     const t0 = performance.now(); // the work, not the download
     let out;
     let restorable = false;
+    let kept = false;
     if (converter) {
       const res = converter.toJxl(new Uint8Array(data.input));
       if (!res) throw new Refusal("This JPEG can't be converted to JPEG XL. Turn off JPEG XL to compress it as a JPEG.");
@@ -71,9 +72,16 @@ onmessage = async ({ data }) => {
       out = plain.byteLength < clean.byteLength ? plain : clean;
     } else {
       out = compress(data);
+      // When the original image is no larger, it is the better one: hand
+      // that back, without its metadata (as in any re-encoded file).
+      const plain = data.original && stripMetadata(new Uint8Array(data.original));
+      if (plain && plain.byteLength <= out.byteLength) {
+        out = plain;
+        kept = true;
+      }
     }
     const buf = out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength);
-    postMessage({ id: data.id, ok: true, output: buf, restorable, ms: performance.now() - t0 }, [buf]);
+    postMessage({ id: data.id, ok: true, output: buf, restorable, kept, ms: performance.now() - t0 }, [buf]);
   } catch (e) {
     postMessage({ id: data.id, ok: false, usable: e instanceof Refusal, error: String((e && e.message) || e) });
   }
