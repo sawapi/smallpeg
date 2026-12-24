@@ -9,11 +9,18 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-smallpeg = { path = ".." }
+smallpeg = { path = "..", features = ["jxl"] }
 
 [[bin]]
 name = "optimize_jpeg"
 path = "fuzz_targets/optimize_jpeg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jpeg_to_jxl"
+path = "fuzz_targets/jpeg_to_jxl.rs"
 test = false
 doc = false
 bench = false

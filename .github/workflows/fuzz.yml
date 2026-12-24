@@ -12,25 +12,39 @@ on:
 jobs:
   fuzz:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [optimize_jpeg, jpeg_to_jxl]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
       - uses: Swatinem/rust-cache@v2
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --locked
-      - name: Fuzz optimize_jpeg
+      # What earlier runs found goes on where they stopped.
+      - uses: actions/cache@v4
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: Fuzz ${{ matrix.target }}
         env:
           FUZZ_SECONDS: ${{ github.event.inputs.seconds || '600' }}
+          TARGET: ${{ matrix.target }}
         run: |
           case "$FUZZ_SECONDS" in
             ''|*[!0-9]*) echo "seconds must be numeric" >&2; exit 1;;
           esac
-          cargo +nightly fuzz run optimize_jpeg -- \
+          mkdir -p "fuzz/corpus/$TARGET"
+          cargo +nightly fuzz run "$TARGET" "fuzz/corpus/$TARGET" fuzz/seeds -- \
+            -dict=fuzz/jpeg.dict \
             -max_total_time="$FUZZ_SECONDS" \
+            -timeout=25 \
             -rss_limit_mb=4096
       - name: Upload crash artifacts
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: fuzz-artifacts
+          name: fuzz-artifacts-${{ matrix.target }}
           path: fuzz/artifacts
