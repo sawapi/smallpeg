@@ -36,7 +36,8 @@ use frame::Frame;
 /// ([`strip_metadata`](crate::strip_metadata) first removes them), except
 /// a profile that is damaged, for another kind of image or of a kind some
 /// decoders cannot use: they would refuse the file for it, where they
-/// ignore it in a JPEG. Only the reconstruction data has that.
+/// ignore it in a JPEG. A profile after the first scan, where viewers
+/// seldom look, is left out too. Only the reconstruction data has those.
 ///
 /// ```
 /// # let rgb = [128u8; 16 * 16 * 3];
@@ -204,8 +205,8 @@ impl Meta {
             let marker = data[r.start + 1];
             let payload = &data[(r.start + 4).min(r.end)..r.end];
             if marker == 0xE2 {
-                // Viewers of the JPEG have settled its colors by the first
-                // scan, as `jpeg_icc_profile` does.
+                // Most viewers of the JPEG have settled its colors by the
+                // first scan, as `jpeg_icc_profile` does.
                 if r.start < p.scan_at {
                     icc_parts.extend(crate::meta::icc_part(payload));
                 }

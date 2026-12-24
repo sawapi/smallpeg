@@ -5,6 +5,11 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+## 0.18.0
+
+Color profiles can be carried from one JPEG to the next, and unusual
+files are read in the colors other decoders show.
+
 - New: `jpeg_icc_profile` reads the color profile of a JPEG, to hand to
   `Encoder::icc_profile` when its pixels are encoded again. On npm,
   `iccProfile(jpeg)` and the `iccProfile` option of `encode`, which could
@@ -16,8 +21,8 @@ entries before it record development that preceded publication.
   short to hold its fields. Files with such segments further back, or
   with a cut-off one, could decode to other colors.
 - `jpeg_to_jxl` does not use a color profile that comes after the first
-  scan, as viewers of the JPEG do not either. The reconstruction data
-  still has it.
+  scan, as most viewers of the JPEG do not either. The reconstruction
+  data still has it.
 
 ## 0.17.4
 

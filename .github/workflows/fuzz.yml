@@ -22,7 +22,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --locked
-      # What earlier runs found goes on where they stopped.
+      # Go on from what earlier runs found, when it is still there: caches
+      # expire after a week unused, and a failed run saves none.
       - uses: actions/cache@v4
         with:
           path: fuzz/corpus/${{ matrix.target }}
