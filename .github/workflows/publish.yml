@@ -34,6 +34,9 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read # to ask how CI went
     outputs:
       version: ${{ steps.version.outputs.version }}
       integrity: ${{ steps.pack.outputs.integrity }}
@@ -61,7 +64,9 @@ jobs:
 
       # What the uploads would otherwise find out, one of them after the
       # other has gone through: a version already published, a branch
-      # other than main, notes still under "Unreleased". A dry run only
+      # other than main, notes still under "Unreleased". And CI must have
+      # passed on this very commit: it covers more than the steps below
+      # (the oldest supported Rust, lints, debug builds). A dry run only
       # warns, so it can run before the version is bumped.
       - name: Ready to release
         env:
@@ -69,6 +74,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry-run }}
           CRATE: ${{ inputs.crate }}
           NPM: ${{ inputs.npm }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           status=0
           problem() {
@@ -76,6 +82,18 @@ jobs:
           }
           [ "$GITHUB_REF" = refs/heads/main ] || problem "running on $GITHUB_REF, not main"
           grep -q "^## $VERSION\$" CHANGELOG.md || problem "CHANGELOG.md has no '## $VERSION' section"
+          # The newest CI run for this commit on main: "completed success".
+          if ci=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push" \
+            --jq '.workflow_runs[0] | if . then "\(.status) \(.conclusion // "")" else "" end'); then
+            case "$ci" in
+              "completed success") echo "CI passed on $GITHUB_SHA" ;;
+              "") problem "CI has not run on main for $GITHUB_SHA" ;;
+              completed*) problem "CI did not pass on $GITHUB_SHA: ${ci#completed }" ;;
+              *) problem "CI has not finished on $GITHUB_SHA (${ci% }); try again when it has" ;;
+            esac
+          else
+            problem "GitHub could not be asked how CI went on $GITHUB_SHA"
+          fi
           if [ "$CRATE" = true ]; then
             code=$(curl -s -o /dev/null -w '%{http_code}' -A smallpeg-release-check "https://crates.io/api/v1/crates/smallpeg/$VERSION")
             case "$code" in
