@@ -83,26 +83,52 @@ let jxlShown = false;
 // when the browser cannot give the pixels of an image this large
 let file = null;
 
-async function takeFile(f) {
-  if (!f) return;
+// Reading a file takes a moment, and another can be chosen or Cancel
+// pressed meanwhile: only the latest load may go on. Starting one drops
+// the previous file and its job, so an error is never followed by the
+// previous file's result.
+let loading = 0;
+function dropFile() {
+  loading++;
+  clearTimeout(rerunTimer);
+  pendingRun = false;
+  if (running) {
+    stopTimer();
+    running = null;
+    restart();
+  }
+  if (file) URL.revokeObjectURL(file.url);
+  file = null;
   markSample(null);
+}
+function startLoad(name) {
+  dropFile();
+  $("workName").textContent = name;
+  $("elapsed").textContent = "0.0";
+  setState("working");
+  return loading;
+}
+
+async function takeFile(f, load) {
+  if (!f) return;
+  load ??= startLoad(f.name);
   if (!/^image\/(jpeg|png|webp)$/.test(f.type) && !/\.(jpe?g|png|webp)$/i.test(f.name)) {
     showError(f.name, "That doesn't look like a JPEG, PNG or WebP image.");
     return;
   }
-  $("workName").textContent = f.name;
-  setState("working");
   try {
     const bytes = await f.arrayBuffer();
+    if (load !== loading) return;
     const head = new Uint8Array(bytes, 0, Math.min(2, bytes.byteLength));
     // Decode with the browser (applies EXIF orientation) to get pixels.
     const bmp = await createImageBitmap(f);
+    if (load !== loading) return bmp.close?.();
     const { rgba, p3 } = pixels(bmp);
     const width = bmp.width, height = bmp.height;
     bmp.close?.();
-    if (file) URL.revokeObjectURL(file.url);
     file = { name: f.name, bytes, isJpeg: head[0] === 0xff && head[1] === 0xd8, url: URL.createObjectURL(f), rgba, p3, width, height };
   } catch {
+    if (load !== loading) return;
     showError(f.name, "This browser couldn't read that image.");
     return;
   }
@@ -242,7 +268,10 @@ function run() {
   $("elapsed").textContent = "0.0";
   // Copy: the original stays here so settings can be changed and re-run.
   const input = (s.lossless || s.jxl ? file.bytes : file.rgba).slice(0);
-  worker.postMessage({ id, input, width: file.width, height: file.height, p3: file.p3, ...s }, [input]);
+  // Re-encoding at the same size may not pay off: the worker then returns
+  // the original without its metadata.
+  const original = !s.lossless && !s.jxl && s.maxSide === 0 && file.isJpeg ? file.bytes.slice(0) : null;
+  worker.postMessage({ id, input, original, width: file.width, height: file.height, p3: file.p3, ...s }, original ? [input, original] : [input]);
 }
 function stopTimer() {
   if (running) clearInterval(running.timer);
@@ -258,26 +287,23 @@ function finish(res) {
     return;
   }
   const before = job.size;
-  let out = res.output;
-  let after = out.byteLength;
-  // Never hand back something bigger, unless the size was reduced on
-  // request. Lossless output is never swapped for the original: it is the
-  // copy with the metadata removed, which the original still has. Nor is
-  // JPEG XL output, which was asked for as such.
-  const kept = after >= before && !job.s.lossless && !job.s.jxl && job.s.maxSide === 0 && file.isJpeg;
-  const lean = kept || (job.s.lossless && after >= before);
-  if (kept) {
-    out = file.bytes;
-    after = before;
-  }
+  const out = res.output;
+  const after = out.byteLength;
+  // kept: re-encoding did not pay, and this is the original image with
+  // only its metadata removed. The original file itself is never handed
+  // back, as it can hold a GPS position.
+  const kept = res.kept;
+  const lean = (kept || job.s.lossless) && after >= before;
   const saved = 1 - after / before;
   const grew = after > before;
   $("doneName").textContent = job.name;
   $("pct").textContent = lean ? "0%" : (grew ? "+" : "−") + (Math.abs(saved) * 100).toFixed(Math.abs(saved) >= 0.1 ? 0 : 1) + "%";
-  $("pctLabel").textContent = kept
-    ? "already lean — original kept"
-    : lean
-      ? "already lean — nothing to remove"
+  $("pctLabel").textContent = lean
+    ? kept
+      ? "already lean — original image kept"
+      : "already lean — nothing to remove"
+    : kept
+      ? "smaller — image kept, metadata removed"
       : grew
         ? "larger than the original"
         : "smaller";
@@ -300,7 +326,7 @@ function finish(res) {
   const outImg = $("outImg");
   const src = file; // "Try another" may clear it before the image loads
   const describe = (w, h) => {
-    const how = job.s.jxl ? "JPEG XL" + (res.restorable ? ", original restorable" : ", original not restorable") : job.s.lossless ? "lossless" : `quality ${job.s.quality}, ${job.s.fullChroma ? "4:4:4" : "4:2:0"}`;
+    const how = job.s.jxl ? "JPEG XL" + (res.restorable ? ", original restorable" : ", original not restorable") : job.s.lossless ? "lossless" : kept ? "original image" : `quality ${job.s.quality}, ${job.s.fullChroma ? "4:4:4" : "4:2:0"}`;
     const dims = w === src.width ? `${src.width}×${src.height}` : `${src.width}×${src.height} → ${w}×${h}`;
     $("meta").textContent = `${dims} · ${how} · ${(res.ms / 1000).toFixed(2)}\u00a0s`;
   };
@@ -332,18 +358,13 @@ function showError(name, msg) {
 }
 
 $("cancel").addEventListener("click", () => {
-  stopTimer();
-  running = null;
-  pendingRun = false;
-  file = null;
-  restart();
+  dropFile();
   setState("idle");
 });
 // Back to the drop zone and the samples.
 for (const id of ["again", "errAgain"]) {
   $(id).addEventListener("click", () => {
-    file = null;
-    markSample(null);
+    dropFile();
     setState("idle");
   });
 }
@@ -371,17 +392,20 @@ SAMPLES.forEach((s, i) => {
   img.alt = s.title;
   btn.append(img);
   btn.addEventListener("click", async () => {
+    const load = startLoad(s.title);
     let blob;
     try {
       const r = await fetch(`samples/${s.slug}.jpg`);
       if (!r.ok) throw new Error(r.status);
       blob = await r.blob();
     } catch {
+      if (load !== loading) return;
       showError(s.title, "Couldn't load the sample photo.");
       return;
     }
-    await takeFile(new File([blob], `${s.slug}.jpg`, { type: "image/jpeg" }));
+    if (load !== loading) return;
     markSample(i);
+    await takeFile(new File([blob], `${s.slug}.jpg`, { type: "image/jpeg" }), load);
   });
   $("samples").append(btn);
 });
