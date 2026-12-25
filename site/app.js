@@ -100,6 +100,8 @@ function dropFile() {
   if (file) URL.revokeObjectURL(file.url);
   file = null;
   markSample(null);
+  // A file can be dropped on the side-by-side view, which shows the old one.
+  if (!cmp.hidden) closeCompare();
 }
 function startLoad(name) {
   dropFile();
@@ -147,23 +149,29 @@ $("file").addEventListener("change", (e) => {
 });
 // Accept drops anywhere on the page, highlighting the drop zone.
 let dragDepth = 0;
+let dragHid = null; // what the drop zone took the place of
+function dragEnded() {
+  dragDepth = 0;
+  drop.classList.remove("over");
+  if (dragHid && stage.dataset.state === "idle") setState(dragHid);
+  dragHid = null;
+}
 addEventListener("dragenter", (e) => {
   if (![...e.dataTransfer.types].includes("Files")) return;
   dragDepth++;
   drop.classList.add("over");
-  if (stage.dataset.state !== "working") setState("idle");
+  if (stage.dataset.state === "done" || stage.dataset.state === "error") {
+    dragHid = stage.dataset.state;
+    setState("idle");
+  }
 });
 addEventListener("dragleave", () => {
-  if (--dragDepth <= 0) {
-    dragDepth = 0;
-    drop.classList.remove("over");
-  }
+  if (--dragDepth <= 0) dragEnded();
 });
 addEventListener("dragover", (e) => e.preventDefault());
 addEventListener("drop", (e) => {
   e.preventDefault();
-  dragDepth = 0;
-  drop.classList.remove("over");
+  dragEnded();
   takeFile(e.dataTransfer.files[0]);
 });
 
@@ -270,7 +278,8 @@ function run() {
   const input = (s.lossless || s.jxl ? file.bytes : file.rgba).slice(0);
   // Re-encoding at the same size may not pay off: the worker then returns
   // the original without its metadata.
-  const original = !s.lossless && !s.jxl && s.maxSide === 0 && file.isJpeg ? file.bytes.slice(0) : null;
+  const sameSize = s.maxSide === 0 || Math.max(file.width, file.height) <= s.maxSide;
+  const original = !s.lossless && !s.jxl && sameSize && file.isJpeg ? file.bytes.slice(0) : null;
   worker.postMessage({ id, input, original, width: file.width, height: file.height, p3: file.p3, ...s }, original ? [input, original] : [input]);
 }
 function stopTimer() {
@@ -296,8 +305,11 @@ function finish(res) {
   const lean = (kept || job.s.lossless) && after >= before;
   const saved = 1 - after / before;
   const grew = after > before;
+  // A few bytes of a large file would read as 0.0%: give the bytes then.
+  const share = (Math.abs(saved) * 100).toFixed(Math.abs(saved) >= 0.1 ? 0 : 1);
+  const change = share === "0.0" ? fmt(Math.abs(before - after)) : share + "%";
   $("doneName").textContent = job.name;
-  $("pct").textContent = lean ? "0%" : (grew ? "+" : "−") + (Math.abs(saved) * 100).toFixed(Math.abs(saved) >= 0.1 ? 0 : 1) + "%";
+  $("pct").textContent = lean || after === before ? "0%" : (grew ? "+" : "−") + change;
   $("pctLabel").textContent = lean
     ? kept
       ? "already lean — original image kept"
@@ -306,7 +318,9 @@ function finish(res) {
       ? "smaller — image kept, metadata removed"
       : grew
         ? "larger than the original"
-        : "smaller";
+        : after === before
+          ? "same size as the original"
+          : "smaller";
   $("sizeBefore").textContent = fmt(before);
   $("sizeAfter").textContent = fmt(after);
   $("barBefore").style.width = "0";
