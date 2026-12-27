@@ -7,7 +7,7 @@
 //! decoders apply by default, so decoded images match mainstream decoders rather
 //! than showing replication blockiness at chroma edges.
 
-use crate::optimize::{Limits, Parsed, parse_and_decode};
+use crate::optimize::{FComp, Limits, Parsed, in_range, parse_scans};
 use crate::quant::ZIGZAG;
 
 /// A decoded grayscale or RGB JPEG; see [`decode_jpeg`].
@@ -44,56 +44,105 @@ pub fn decode_jpeg(jpeg: &[u8]) -> Option<DecodedImage> {
 /// [`decode_jpeg`] with caller-chosen [`Limits`]; `None` also when the
 /// input exceeds them.
 pub fn decode_jpeg_with(jpeg: &[u8], limits: &Limits) -> Option<DecodedImage> {
-    let mut p = parse_and_decode(jpeg, true, limits)?;
-    let (w, h) = (p.width as usize, p.height as usize);
-    match p.comps.len() {
-        1 => {
-            let planes = sample_planes(&mut p)?;
-            let mut up = Upsampler::new(&planes[0], &p, 0);
-            let mut pixels = vec![0u8; w * h];
-            for (y, o) in pixels.chunks_exact_mut(w).enumerate() {
-                up.advance(y);
-                o.copy_from_slice(up.row());
-            }
-            Some(DecodedImage {
-                width: w as u32,
-                height: h as u32,
-                channels: 1,
-                pixels,
-            })
-        }
-        3 => {
-            let rgb_direct = !p.jfif
-                && match p.adobe {
-                    Some(t) => t == 0,
-                    None => p.ids == *b"RGB",
-                };
-            let planes = sample_planes(&mut p)?;
-            let mut ups: Vec<Upsampler> =
-                (0..3).map(|i| Upsampler::new(&planes[i], &p, i)).collect();
-            let mut pixels = vec![0u8; w * h * 3];
-            for (y, o) in pixels.chunks_exact_mut(w * 3).enumerate() {
-                ups.iter_mut().for_each(|u| u.advance(y));
-                let (r0, r1, r2) = (ups[0].row(), ups[1].row(), ups[2].row());
-                let o = o.as_chunks_mut::<3>().0;
-                let src = r0.iter().zip(r1).zip(r2);
-                if rgb_direct {
-                    for (px, ((&a, &b), &c)) in o.iter_mut().zip(src) {
-                        *px = [a, b, c];
+    let (p, pixels) = decode_rows(
+        jpeg,
+        limits,
+        |n| n == 1 || n == 3,
+        |p, rows, out| match rows {
+            [y] => out.copy_from_slice(y),
+            [a, b, c] => {
+                let out = out.as_chunks_mut::<3>().0;
+                if is_rgb(p) {
+                    for (px, ((&r, &g), &b)) in out.iter_mut().zip(a.iter().zip(*b).zip(*c)) {
+                        *px = [r, g, b];
                     }
                 } else {
-                    ycc_row(r0, r1, r2, o);
+                    ycc_row(a, b, c, out);
                 }
             }
-            Some(DecodedImage {
-                width: w as u32,
-                height: h as u32,
-                channels: 3,
-                pixels,
-            })
+            _ => {}
+        },
+    )?;
+    Some(DecodedImage {
+        width: p.width as u32,
+        height: p.height as u32,
+        channels: p.comps.len() as u8,
+        pixels,
+    })
+}
+
+/// Whether three components are RGB as they are; see [`decode_jpeg`].
+fn is_rgb(p: &Parsed) -> bool {
+    !p.jfif
+        && match p.adobe {
+            Some(t) => t == 0,
+            None => p.ids == *b"RGB",
         }
-        _ => None,
+}
+
+/// Sample rows kept from above the MCU row being decoded. The output rows
+/// still to be made reach at most `v + 1 <= 5` rows back.
+const KEEP: usize = 8;
+
+/// Decode a file to interleaved bytes, one per component and pixel.
+///
+/// All scans go through the frame together, one MCU row after the other,
+/// so besides the output only the rows being worked on are in memory, for
+/// progressive files too. `accept` is asked about the number of
+/// components; `write` turns one row of each into a row of output.
+pub(crate) fn decode_rows(
+    jpeg: &[u8],
+    limits: &Limits,
+    accept: impl FnOnce(usize) -> bool,
+    mut write: impl FnMut(&Parsed, &[&[u8]], &mut [u8]),
+) -> Option<(Parsed, Vec<u8>)> {
+    let (mut p, mut scans) = parse_scans(jpeg, limits)?;
+    let n = p.comps.len();
+    if !accept(n) {
+        return None;
     }
+    let (w, h) = (p.width as usize, p.height as usize);
+    let vmax = p.comps.iter().map(|c| c.v).max()?;
+    let basis = idct_basis();
+    let mut planes: Vec<Plane> = p.comps.iter().map(Plane::new).collect();
+    let mut ups: Vec<Upsampler> = (0..n).map(|i| Upsampler::new(&p, i)).collect();
+    let mut pixels = vec![0u8; w * h * n];
+    let mut out = pixels.chunks_exact_mut(w * n).enumerate();
+    let mut done = 0;
+    for my in 0..p.mcu_h {
+        for c in &mut p.comps {
+            c.blocks.fill([0; 64]);
+        }
+        for s in &mut scans {
+            s.mcu_row(&mut p.comps, my, 0, p.mcu_w)?;
+        }
+        for (c, plane) in p.comps.iter().zip(&mut planes) {
+            if !in_range(&c.blocks) {
+                return None;
+            }
+            // `None` for a table the file never defined.
+            plane.next(c, my, p.qts[c.tq as usize].as_ref()?, &basis);
+        }
+        // The last `vmax` output rows wait: they can also need samples of
+        // the next MCU row.
+        let ready = if my + 1 == p.mcu_h {
+            h
+        } else {
+            (my + 1) * 8 * vmax - vmax
+        };
+        for (y, o) in out.by_ref().take(ready - done) {
+            let mut rows: [&[u8]; 4] = [&[]; 4];
+            for ((row, up), plane) in rows.iter_mut().zip(&mut ups).zip(&planes) {
+                *row = up.row(plane, y);
+            }
+            write(&p, &rows[..n], o);
+        }
+        done = ready;
+    }
+    for s in &scans {
+        s.end()?;
+    }
+    Some((p, pixels))
 }
 
 /// YCbCr (JFIF, full range) to RGB for one row:
@@ -116,29 +165,41 @@ pub(crate) fn ycc_row(y: &[u8], cb: &[u8], cr: &[u8], out: &mut [[u8; 3]]) {
     }
 }
 
-/// One component's decoded samples on its padded block grid.
+/// The part of a component's samples that is in memory: `KEEP` rows and
+/// below them one MCU row, on the padded block grid.
 pub(crate) struct Plane {
     data: Vec<u8>,
     stride: usize,
+    /// The component's row the MCU row starts with.
+    first: usize,
 }
 
-/// Inverse-DCT every component into its sample plane. `None` if a
-/// component references a quantization table the file never defined.
-///
-/// Takes each component's coefficient blocks out of `p` (leaving them
-/// empty) and frees them as soon as its plane is done, so the coefficients
-/// (2 bytes per sample) are gone before the caller allocates its output.
-pub(crate) fn sample_planes(p: &mut Parsed) -> Option<Vec<Plane>> {
-    let basis = idct_basis();
-    let mut planes = Vec::with_capacity(p.comps.len());
-    for c in &mut p.comps {
-        let qt = p.qts[c.tq as usize].as_ref()?;
-        let blocks = core::mem::take(&mut c.blocks);
+impl Plane {
+    fn new(c: &FComp) -> Self {
         let stride = c.bw * 8;
-        let bh = blocks.len() / c.bw;
-        let mut data = vec![0u8; stride * bh * 8];
+        Plane {
+            data: vec![0; stride * (KEEP + c.v * 8)],
+            stride,
+            first: 0,
+        }
+    }
+
+    /// Row `i` of the component.
+    fn row(&self, i: usize) -> &[u8] {
+        &self.data[(i + KEEP - self.first) * self.stride..][..self.stride]
+    }
+
+    /// Go on to MCU row `my`, whose coefficients are in `c`: move the last
+    /// rows up and inverse-DCT the blocks below them.
+    fn next(&mut self, c: &FComp, my: usize, qt: &[u16; 64], basis: &[[f32; 8]; 8]) {
+        let stride = self.stride;
+        let kept = KEEP * stride;
+        let end = self.data.len();
+        self.data.copy_within(end - kept.., 0);
+        self.first = my * c.v * 8;
+        let data = &mut self.data[kept..];
         let mut f = [0f32; 64];
-        for (bi, blk) in blocks.iter().enumerate() {
+        for (bi, blk) in c.blocks.iter().enumerate() {
             let (bx, by) = (bi % c.bw, bi / c.bw);
             let at = by * 8 * stride + bx * 8;
             if blk[1..].iter().all(|&v| v == 0) {
@@ -155,7 +216,7 @@ pub(crate) fn sample_planes(p: &mut Parsed) -> Option<Vec<Plane>> {
             for k in 0..64 {
                 f[ZIGZAG[k]] = blk[k] as f32 * qt[k] as f32;
             }
-            let px = idct8x8(&f, &basis);
+            let px = idct8x8(&f, basis);
             for y in 0..8 {
                 let row = &mut data[at + y * stride..][..8];
                 for x in 0..8 {
@@ -163,17 +224,14 @@ pub(crate) fn sample_planes(p: &mut Parsed) -> Option<Vec<Plane>> {
                 }
             }
         }
-        planes.push(Plane { data, stride });
     }
-    Some(planes)
 }
 
 /// Produces one component's samples at full image resolution, one output
 /// row at a time. Subsampled components are interpolated linearly between
 /// sample centers; samples beyond the component's real extent (block
 /// padding) are never read.
-pub(crate) struct Upsampler<'a> {
-    plane: &'a Plane,
+pub(crate) struct Upsampler {
     w: usize,
     /// Real sample extent of the component (T.81 A.1.1).
     cw: usize,
@@ -184,8 +242,6 @@ pub(crate) struct Upsampler<'a> {
     /// Column sums (`Mode::Int`) carry a factor of 4.
     cs: Vec<u16>,
     rowf: Vec<f32>,
-    /// Current row index for `Mode::Full`.
-    y: usize,
 }
 
 enum Mode {
@@ -201,8 +257,8 @@ enum Mode {
     },
 }
 
-impl<'a> Upsampler<'a> {
-    pub(crate) fn new(plane: &'a Plane, p: &Parsed, ci: usize) -> Self {
+impl Upsampler {
+    pub(crate) fn new(p: &Parsed, ci: usize) -> Self {
         let (w, h) = (p.width as usize, p.height as usize);
         let c = &p.comps[ci];
         let hmax = p.comps.iter().map(|c| c.h).max().unwrap_or(1);
@@ -231,7 +287,6 @@ impl<'a> Upsampler<'a> {
             }
         };
         Upsampler {
-            plane,
             w,
             cw,
             ch,
@@ -239,21 +294,16 @@ impl<'a> Upsampler<'a> {
             buf: vec![0u8; w],
             cs: vec![0u16; cw],
             rowf: vec![0f32; cw],
-            y: 0,
         }
     }
 
-    fn src_row(&self, i: usize) -> &'a [u8] {
-        &self.plane.data[i * self.plane.stride..][..self.cw]
-    }
-
-    /// Compute output row `y`; read it back with `row`.
-    pub(crate) fn advance(&mut self, y: usize) {
+    /// Output row `y`, `width` samples, from the rows `plane` holds.
+    fn row<'b>(&'b mut self, plane: &'b Plane, y: usize) -> &'b [u8] {
         let (w, cw, ch) = (self.w, self.cw, self.ch);
         match &self.mode {
-            Mode::Full => self.y = y,
+            Mode::Full => return &plane.row(y)[..w],
             &Mode::Int { fx, fy } => {
-                let near = self.src_row(y / fy);
+                let near = &plane.row(y / fy)[..cw];
                 if fy == 2 {
                     let i = y / 2;
                     let nb = if y.is_multiple_of(2) {
@@ -261,7 +311,7 @@ impl<'a> Upsampler<'a> {
                     } else {
                         (i + 1).min(ch - 1)
                     };
-                    let far = self.src_row(nb);
+                    let far = &plane.row(nb)[..cw];
                     for ((s, &a), &b) in self.cs.iter_mut().zip(near).zip(far) {
                         *s = 3 * a as u16 + b as u16;
                     }
@@ -312,7 +362,7 @@ impl<'a> Upsampler<'a> {
             }
             Mode::Taps { tx, ty } => {
                 let (y0, y1, f) = ty[y];
-                let (r0, r1) = (self.src_row(y0), self.src_row(y1));
+                let (r0, r1) = (&plane.row(y0)[..cw], &plane.row(y1)[..cw]);
                 for ((v, &a), &b) in self.rowf.iter_mut().zip(r0).zip(r1) {
                     *v = a as f32 + (b as f32 - a as f32) * f;
                 }
@@ -324,14 +374,7 @@ impl<'a> Upsampler<'a> {
                 }
             }
         }
-    }
-
-    /// The row computed by the last `advance`, `width` samples.
-    pub(crate) fn row(&self) -> &[u8] {
-        match self.mode {
-            Mode::Full => &self.plane.data[self.y * self.plane.stride..][..self.w],
-            _ => &self.buf,
-        }
+        &self.buf
     }
 }
 
@@ -387,6 +430,7 @@ pub(crate) fn idct8x8(f: &[f32; 64], basis: &[[f32; 8]; 8]) -> [f32; 64] {
 mod tests {
     use super::*;
     use crate::dct::{dequant_scale, fdct8x8};
+    use crate::optimize::parse_and_decode;
     use crate::{Encoder, Sampling};
 
     fn test_rgb(w: u32, h: u32) -> Vec<u8> {
@@ -470,6 +514,74 @@ mod tests {
                     m <= 6 && mean < 0.6,
                     "{what} {w}x{h}: max {m} mean {mean:.3}"
                 );
+            }
+        }
+    }
+
+    /// Decoded from planes that hold the whole component, not a few rows.
+    fn from_whole_planes(jpeg: &[u8]) -> Option<Vec<u8>> {
+        let p = parse_and_decode(jpeg, true, &Limits::default())?;
+        let (w, h) = (p.width as usize, p.height as usize);
+        let mut planes = Vec::new();
+        for c in &p.comps {
+            let mut plane = Plane::new(c);
+            plane.data = vec![0; plane.stride * (KEEP + c.blocks.len() / c.bw * 8)];
+            plane.next(c, 0, p.qts[c.tq as usize].as_ref()?, &idct_basis());
+            planes.push(plane);
+        }
+        let mut ups: Vec<Upsampler> = (0..3).map(|i| Upsampler::new(&p, i)).collect();
+        let mut px = vec![0; w * h * 3];
+        for (y, o) in px.chunks_exact_mut(w * 3).enumerate() {
+            let [a, b, c] = &mut ups[..] else { panic!() };
+            let (a, b, c) = (
+                a.row(&planes[0], y),
+                b.row(&planes[1], y),
+                c.row(&planes[2], y),
+            );
+            ycc_row(a, b, c, o.as_chunks_mut::<3>().0);
+        }
+        Some(px)
+    }
+
+    #[test]
+    fn rows_at_a_time_give_what_whole_planes_do() {
+        let check = |jpeg: &[u8], what: &str| {
+            let got = decode_jpeg(jpeg).map(|i| i.pixels);
+            assert!(got == from_whole_planes(jpeg), "{what}");
+            got.is_some()
+        };
+        for sampling in [Sampling::S420, Sampling::S444] {
+            for progressive in [false, true] {
+                for h in [1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 50] {
+                    let e = crate::Encoder::new(90)
+                        .sampling(sampling)
+                        .progressive(progressive);
+                    let jpeg = e.encode_rgb(&test_rgb(35, h), 35, h);
+                    let what = format!("{sampling:?} {progressive} {h}");
+                    assert!(check(&jpeg, &what), "{what}");
+                }
+            }
+        }
+        // Every pair of vertical factors: a larger file with other factors
+        // and a smaller frame written into its header. It decodes to
+        // nonsense, but to the same nonsense. (Low contrast, so that the DC
+        // predictions, now of other components, stay in range.)
+        let soft: Vec<u8> = test_rgb(400, 400).iter().map(|v| 120 + v / 16).collect();
+        let src = crate::Encoder::new(30)
+            .sampling(Sampling::S444)
+            .progressive(false)
+            .encode_rgb(&soft, 400, 400);
+        let sof = src.windows(2).position(|b| b == [0xFF, 0xC0]).unwrap();
+        for (v0, v1) in (1..=4).flat_map(|a| (1..=4).map(move |b| (a, b))) {
+            for h in [1u8, 24, 25, 63, 70] {
+                let mut j = src.clone();
+                (j[sof + 5], j[sof + 6]) = (0, h);
+                (j[sof + 7], j[sof + 8]) = (0, 30);
+                j[sof + 11] = 0x20 | v0;
+                j[sof + 14] = 0x10 | v1;
+                j[sof + 17] = 0x30 | v0;
+                let what = format!("{v0} {v1} {h}");
+                assert!(check(&j, &what), "{what}");
             }
         }
     }
