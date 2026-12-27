@@ -9,7 +9,10 @@
  */
 export type Bytes = Uint8Array<ArrayBuffer>;
 
-/** 1 (gray), 3 (RGB) or 4 (RGBA, or any four-channel layout). */
+/**
+ * 1 (gray), 3 (RGB) or 4 (RGBA; `crop` and `applyOrientation` take any
+ * four-channel layout).
+ */
 export type Channels = 1 | 3 | 4;
 
 /**

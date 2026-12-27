@@ -123,6 +123,33 @@ function run(lib, name) {
   assert.deepEqual([turned.width, turned.height, turned.channels], [height, width, 3]);
   assert.ok(lib.encode(lib.resize(lib.decode(a), 32, 24)).length > 0, `${name}: decode → resize → encode`);
 
+  // RGBA is resized by alpha: white lines on transparent black, as a
+  // canvas gives them, stay white, enlarged or reduced.
+  const lines = new Uint8Array(40 * 40 * 4);
+  for (let i = 0; i < 1600; i++) if (i % 8 < 2) lines.fill(255, i * 4, i * 4 + 4);
+  const logo = { data: lines, width: 40, height: 40 };
+  for (const [w, h] of [[10, 10], [13, 50], [90, 7]]) {
+    const { data } = lib.resize(logo, w, h);
+    const alphas = new Set();
+    for (let i = 0; i < data.length; i += 4) {
+      alphas.add(data[i + 3]);
+      const want = data[i + 3] ? 255 : 0;
+      assert.deepEqual([...data.subarray(i, i + 3)], [want, want, want], `${name}: ${w}x${h} at ${i}`);
+    }
+    assert.ok(alphas.size > 1, `${name}: ${w}x${h} keeps transparency`);
+  }
+  // The input is left alone, and an unchanged size changes nothing, not
+  // even under transparent pixels.
+  const faint = { data: new Uint8Array([200, 100, 50, 0, 9, 8, 7, 3]), width: 2, height: 1 };
+  assert.deepEqual([...lib.resize(faint, 2, 1).data], [200, 100, 50, 0, 9, 8, 7, 3]);
+  lib.resize(faint, 1, 1);
+  assert.deepEqual([...faint.data], [200, 100, 50, 0, 9, 8, 7, 3]);
+  // Without transparency the colors are those of the RGB resize.
+  const opaque = new Uint8Array(width * height * 4).fill(255);
+  for (let i = 0; i < width * height; i++) opaque.set(rgb.data.subarray(i * 3, i * 3 + 3), i * 4);
+  const solid = lib.resize({ data: opaque, width, height }, 48, 32).data;
+  assert.ok(small.data.every((v, i) => v === solid[Math.floor(i / 3) * 4 + (i % 3)]), `${name}: opaque RGBA`);
+
   // Results are fresh copies backed by a plain ArrayBuffer.
   for (const out of [a, opt, clean, small.data, cut.data, turned.data, lib.decode(a).data]) {
     assert.ok(out.buffer instanceof ArrayBuffer && out.byteOffset === 0 && out.byteLength === out.buffer.byteLength);

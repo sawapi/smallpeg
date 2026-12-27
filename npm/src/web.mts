@@ -128,7 +128,8 @@ export const decode: Api["decode"] = api.decode;
  */
 export const applyOrientation: Api["applyOrientation"] = api.applyOrientation;
 /**
- * Resize with a Lanczos3 filter. 4 channels are filtered independently.
+ * Resize with a Lanczos3 filter. 4 channels are RGBA: color is weighted by
+ * alpha, so what a transparent pixel holds does not show.
  *
  * @throws {RangeError} if the data length does not match the dimensions,
  * a new size is not an integer from 1 to 65535, or the result, or the new
