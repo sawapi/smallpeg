@@ -137,7 +137,9 @@ impl JxlOptions {
 
 /// [`jpeg_to_jxl`] with options. Experimental in the same way.
 pub fn jpeg_to_jxl_with(data: &[u8], options: &JxlOptions) -> Option<JxlOutput> {
-    let p = parse_and_decode(data, false, &options.limits)?;
+    // Any component ids: nothing writes them anew here, and the
+    // reconstruction data holds them as they are.
+    let p = parse_and_decode(data, true, &options.limits)?;
     let mut f = Frame::new(&p, (1, 1))?;
     let meta = Meta::read(data, &p);
     let mut jbrd = (options.reconstruction)
@@ -539,6 +541,58 @@ mod tests {
         let dqt = jpeg.windows(2).position(|w| w == [0xFF, 0xDB]).unwrap();
         jpeg[dqt + 5 + 63] = 0;
         assert!(jpeg_to_jxl(&jpeg).is_none());
+    }
+
+    /// Components may have any ids, which say nothing about the image
+    /// except for "RGB" without a JFIF segment.
+    #[test]
+    fn component_ids_do_not_matter() {
+        // `jpeg` with other ids in its frame and scan headers.
+        fn with_ids(jpeg: &[u8], ids: [u8; 3], jfif: bool) -> Vec<u8> {
+            let mut j = jpeg.to_vec();
+            let mut at = 2;
+            while at < j.len() - 2 {
+                let (marker, len) = (j[at + 1], u16::from_be_bytes([j[at + 2], j[at + 3]]));
+                let (first, step) = match marker {
+                    0xC0 | 0xC2 => (at + 10, 3),
+                    0xDA => (at + 5, 2),
+                    _ => (0, 0),
+                };
+                if step > 0 {
+                    for i in 0..j[first - 1] as usize {
+                        let id = &mut j[first + step * i];
+                        *id = ids[*id as usize - 1];
+                    }
+                }
+                at += 2 + len as usize;
+                // Over the scan's data to the next marker.
+                while j[at] != 0xFF || j[at + 1] == 0 {
+                    at += 1;
+                }
+            }
+            if !jfif {
+                j.drain(2..20);
+            }
+            j
+        }
+        let rgb: Vec<u8> = (0..40 * 24 * 3).map(|i| (i * 7 % 256) as u8).collect();
+        for progressive in [false, true] {
+            let enc = crate::Encoder::new(85).progressive(progressive);
+            let jpeg = enc.encode_rgb(&rgb, 40, 24);
+            assert_eq!(&jpeg[6..11], b"JFIF\0");
+            for ids in [[0, 1, 2], [1, 34, 35], [10, 20, 30], *b"YCc", *b"RGB"] {
+                for jfif in [true, false] {
+                    let other = with_ids(&jpeg, ids, jfif);
+                    let out = jpeg_to_jxl(&other);
+                    if ids == *b"RGB" && !jfif {
+                        assert!(out.is_none(), "RGB-coded");
+                        continue;
+                    }
+                    let out = out.unwrap_or_else(|| panic!("{ids:?} {jfif}"));
+                    assert!(out.reconstruction, "{ids:?} {jfif}");
+                }
+            }
+        }
     }
 
     #[test]
