@@ -21,17 +21,41 @@ npm install smallpeg
 
 ## Node
 
+Make a JPEG smaller without changing a pixel:
+
 ```js
-import { encode, optimize } from "smallpeg";
 import { readFileSync, writeFileSync } from "node:fs";
+import { optimize } from "smallpeg";
 
-// data: width * height * channels bytes (1 gray, 3 RGB, 4 RGBA)
-const jpeg = encode({ data: rgb, width, height }, { quality: 80 });
-
-// Same pixels, fewer bytes (an already optimized file may not shrink).
 const input = readFileSync("photo.jpg");
-const smaller = optimize(input);
-if (smaller && smaller.length < input.length) writeFileSync("photo.jpg", smaller);
+const output = optimize(input); // undefined if it can't handle the file
+
+if (output && output.length < input.length) {
+  writeFileSync("photo.min.jpg", output);
+  console.log(`${input.length} -> ${output.length} bytes`);
+} else {
+  console.log("photo.jpg can't be made smaller");
+}
+```
+
+Encode pixels (gray and RGBA work too):
+
+```js
+import { writeFileSync } from "node:fs";
+import { encode } from "smallpeg";
+
+// Red, green and blue bytes for each pixel, row by row from the top.
+const width = 256;
+const height = 256;
+const data = new Uint8Array(width * height * 3);
+for (let y = 0; y < height; y++) {
+  for (let x = 0; x < width; x++) {
+    data.set([x, y, 128], (y * width + x) * 3);
+  }
+}
+
+const jpeg = encode({ data, width, height }, { quality: 80 });
+writeFileSync("gradient.jpg", jpeg);
 ```
 
 ## Browser
@@ -40,8 +64,17 @@ if (smaller && smaller.length < input.length) writeFileSync("photo.jpg", smaller
 import { init, encode } from "smallpeg/web";
 
 await init(); // loads the .wasm file once
-const jpeg = encode(ctx.getImageData(0, 0, w, h)); // RGBA, alpha onto white
-const blob = new Blob([jpeg], { type: "image/jpeg" });
+
+// Save the drawing on the page's canvas as a JPEG file.
+const canvas = document.querySelector("canvas");
+const ctx = canvas.getContext("2d");
+const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+const jpeg = encode(pixels, { quality: 80 }); // transparent parts turn white
+
+const link = document.createElement("a");
+link.href = URL.createObjectURL(new Blob([jpeg], { type: "image/jpeg" }));
+link.download = "canvas.jpg";
+link.click();
 ```
 
 Encoding is synchronous. To keep the page responsive, run it in a Web
@@ -50,8 +83,12 @@ Worker that the package starts for you:
 ```js
 import { createWorker } from "smallpeg/worker";
 
-const smallpeg = createWorker(); // loads the wasm by itself
-const jpeg = await smallpeg.encode(ctx.getImageData(0, 0, w, h));
+const smallpeg = createWorker(); // loads the .wasm file by itself
+
+const canvas = document.querySelector("canvas");
+const ctx = canvas.getContext("2d");
+const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+const jpeg = await smallpeg.encode(pixels, { quality: 80 });
 ```
 
 ## Features

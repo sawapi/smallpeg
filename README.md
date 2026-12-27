@@ -25,17 +25,45 @@ npm install smallpeg    # Node and the browser
 The npm package has its own [README](https://github.com/sawapi/smallpeg/blob/main/npm/README.md)
 with JavaScript examples.
 
-## Example
+## Examples
+
+Make a JPEG smaller without changing a pixel:
 
 ```rust
-// Encode RGB pixels (width * height * 3 bytes) at quality 80.
-let jpeg: Vec<u8> = smallpeg::Encoder::new(80).encode_rgb(&rgb, width, height);
+use std::fs;
 
-// Make an existing JPEG smaller without changing a pixel.
-if let Some(smaller) = smallpeg::optimize_jpeg(&input) {
-    if smaller.len() < input.len() {
-        std::fs::write("photo.jpg", smaller)?;
+fn main() -> std::io::Result<()> {
+    let input = fs::read("photo.jpg")?;
+
+    // None if it can't handle the file.
+    match smallpeg::optimize_jpeg(&input) {
+        Some(output) if output.len() < input.len() => {
+            fs::write("photo.min.jpg", &output)?;
+            println!("{} -> {} bytes", input.len(), output.len());
+        }
+        _ => println!("photo.jpg can't be made smaller"),
     }
+    Ok(())
+}
+```
+
+Encode pixels at quality 80:
+
+```rust
+use smallpeg::Encoder;
+
+fn main() -> std::io::Result<()> {
+    // Red, green and blue bytes for each pixel, row by row from the top.
+    let (width, height) = (256, 256);
+    let mut rgb = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            rgb.extend([x as u8, y as u8, 128]);
+        }
+    }
+
+    let jpeg = Encoder::new(80).encode_rgb(&rgb, width, height);
+    std::fs::write("gradient.jpg", jpeg)
 }
 ```
 
