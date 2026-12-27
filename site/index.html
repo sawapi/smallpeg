@@ -224,15 +224,25 @@
             <button role="tab" aria-selected="false" aria-controls="ex-opt" id="tab-opt" tabindex="-1">Lossless</button>
             <button class="copy" type="button">Copy</button>
           </div>
-          <pre role="tabpanel" id="ex-enc" aria-labelledby="tab-enc"><code><span class="c">// rgb: width * height * 3 bytes, interleaved</span>
-let jpeg: Vec&lt;u8&gt; = smallpeg::Encoder::new(80).encode_rgb(&amp;rgb, width, height);
+          <pre role="tabpanel" id="ex-enc" aria-labelledby="tab-enc"><code>use smallpeg::Encoder;
 
-<span class="c">// full-resolution color, for screenshots and documents</span>
-let jpeg = smallpeg::Encoder::new(85)
-    .sampling(smallpeg::Sampling::S444)
-    .encode_rgb(&amp;rgb, width, height);</code></pre>
-          <pre role="tabpanel" id="ex-photo" aria-labelledby="tab-photo" hidden><code><span class="c">// turn it upright, fit it in 1600 px, write a new JPEG without the EXIF
-// but with its color profile, so a Display P3 photo keeps its colors</span>
+fn main() -&gt; std::io::Result&lt;()&gt; {
+    <span class="c">// Red, green and blue bytes for each pixel, row by row from the top.</span>
+    let (width, height) = (256, 256);
+    let mut rgb = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            rgb.extend([x as u8, y as u8, 128]);
+        }
+    }
+
+    <span class="c">// For screenshots and documents, add .sampling(smallpeg::Sampling::S444)</span>
+    <span class="c">// after new(80): it keeps color at full resolution.</span>
+    let jpeg = Encoder::new(80).encode_rgb(&amp;rgb, width, height);
+    std::fs::write("gradient.jpg", jpeg)
+}</code></pre>
+          <pre role="tabpanel" id="ex-photo" aria-labelledby="tab-photo" hidden><code><span class="c">// Turn it upright, fit it in 1600 px, write a new JPEG without the EXIF</span>
+<span class="c">// but with its color profile, so a Display P3 photo keeps its colors</span>
 fn shrink(photo: &amp;[u8]) -&gt; Option&lt;Vec&lt;u8&gt;&gt; {
     let info = smallpeg::jpeg_info(photo)?;
     let img = smallpeg::decode_jpeg(photo)?;
@@ -249,14 +259,30 @@ fn shrink(photo: &amp;[u8]) -&gt; Option&lt;Vec&lt;u8&gt;&gt; {
     } else {
         enc.encode_rgb(&amp;smallpeg::resize_rgb_linear(&amp;px, w, h, nw, nh), nw, nh)
     })
-}</code></pre>
-          <pre role="tabpanel" id="ex-opt" aria-labelledby="tab-opt" hidden><code><span class="c">// same pixels, fewer bytes</span>
-if let Some(opt) = smallpeg::optimize_jpeg(&amp;jpeg) {
-    if opt.len() &lt; jpeg.len() { <span class="c">/* keep opt */</span> }
 }
 
-<span class="c">// drop EXIF, GPS and XMP; keep orientation and the ICC profile</span>
-let clean = smallpeg::strip_metadata(&amp;jpeg);</code></pre>
+fn main() -&gt; std::io::Result&lt;()&gt; {
+    match shrink(&amp;std::fs::read("photo.jpg")?) {
+        Some(jpeg) =&gt; std::fs::write("photo.small.jpg", jpeg),
+        None =&gt; Ok(println!("photo.jpg can't be read")),
+    }
+}</code></pre>
+          <pre role="tabpanel" id="ex-opt" aria-labelledby="tab-opt" hidden><code>use std::fs;
+
+fn main() -&gt; std::io::Result&lt;()&gt; {
+    let input = fs::read("photo.jpg")?;
+
+    <span class="c">// None if it can't handle the file.</span>
+    match smallpeg::optimize_jpeg(&amp;input) {
+        Some(output) if output.len() &lt; input.len() =&gt; {
+            <span class="c">// strip_metadata(&amp;output) would drop EXIF and GPS position too.</span>
+            fs::write("photo.min.jpg", &amp;output)?;
+            println!("{} -&gt; {} bytes", input.len(), output.len());
+        }
+        _ =&gt; println!("photo.jpg can't be made smaller"),
+    }
+    Ok(())
+}</code></pre>
         </div>
       </div>
 
@@ -268,29 +294,53 @@ let clean = smallpeg::strip_metadata(&amp;jpeg);</code></pre>
         <p class="lang-note">Node 22.12 or later, and current browsers through any bundler. One WebAssembly file of about 240 KB (90 KB compressed), no native binaries, TypeScript types included. The full API is in the <a href="https://github.com/sawapi/smallpeg/blob/main/docs/npm-api.md">JavaScript API documentation</a>.</p>
         <div class="code-card">
           <div class="tabs" role="tablist" aria-label="JavaScript examples">
-            <button role="tab" aria-selected="true" aria-controls="ex-node" id="tab-node">Node</button>
+            <button role="tab" aria-selected="true" aria-controls="ex-node" id="tab-node">Lossless</button>
+            <button role="tab" aria-selected="false" aria-controls="ex-js-enc" id="tab-js-enc" tabindex="-1">Encode</button>
             <button role="tab" aria-selected="false" aria-controls="ex-web" id="tab-web" tabindex="-1">Browser</button>
             <button class="copy" type="button">Copy</button>
           </div>
-          <pre role="tabpanel" id="ex-node" aria-labelledby="tab-node"><code>import { encode, optimize, stripMetadata } from "smallpeg";
-import { readFileSync, writeFileSync } from "node:fs";
+          <pre role="tabpanel" id="ex-node" aria-labelledby="tab-node"><code>import { readFileSync, writeFileSync } from "node:fs";
+import { optimize } from "smallpeg";
 
-<span class="c">// data: width * height * channels bytes (1 gray, 3 RGB, 4 RGBA)</span>
-const jpeg = encode({ data: rgb, width, height }, { quality: 80 });
-
-<span class="c">// same pixels, fewer bytes</span>
 const input = readFileSync("photo.jpg");
-const smaller = optimize(input);
-if (smaller &amp;&amp; smaller.length &lt; input.length) writeFileSync("photo.jpg", smaller);
+const output = optimize(input); <span class="c">// undefined if it can't handle the file</span>
 
-<span class="c">// drop EXIF, GPS and XMP</span>
-const clean = stripMetadata(input);</code></pre>
+if (output &amp;&amp; output.length &lt; input.length) {
+  <span class="c">// stripMetadata(output) would drop EXIF and GPS position too.</span>
+  writeFileSync("photo.min.jpg", output);
+  console.log(`${input.length} -&gt; ${output.length} bytes`);
+} else {
+  console.log("photo.jpg can't be made smaller");
+}</code></pre>
+          <pre role="tabpanel" id="ex-js-enc" aria-labelledby="tab-js-enc" hidden><code>import { writeFileSync } from "node:fs";
+import { encode } from "smallpeg";
+
+<span class="c">// Red, green and blue bytes for each pixel, row by row from the top.</span>
+const width = 256;
+const height = 256;
+const data = new Uint8Array(width * height * 3);
+for (let y = 0; y &lt; height; y++) {
+  for (let x = 0; x &lt; width; x++) {
+    data.set([x, y, 128], (y * width + x) * 3);
+  }
+}
+
+const jpeg = encode({ data, width, height }, { quality: 80 });
+writeFileSync("gradient.jpg", jpeg);</code></pre>
           <pre role="tabpanel" id="ex-web" aria-labelledby="tab-web" hidden><code>import { init, encode } from "smallpeg/web";
 
 await init(); <span class="c">// loads the .wasm file once</span>
 
-const jpeg = encode(ctx.getImageData(0, 0, w, h)); <span class="c">// RGBA, alpha onto white</span>
-const blob = new Blob([jpeg], { type: "image/jpeg" });</code></pre>
+<span class="c">// Save the drawing on the page's canvas as a JPEG file.</span>
+const canvas = document.querySelector("canvas");
+const ctx = canvas.getContext("2d");
+const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+const jpeg = encode(pixels, { quality: 80 }); <span class="c">// transparent parts turn white</span>
+
+const link = document.createElement("a");
+link.href = URL.createObjectURL(new Blob([jpeg], { type: "image/jpeg" }));
+link.download = "canvas.jpg";
+link.click();</code></pre>
         </div>
       </div>
     </section>
