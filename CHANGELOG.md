@@ -12,6 +12,11 @@ entries before it record development that preceded publication.
   table. On npm the first `resize` of a page gains the most.
 - Resizing to the size an image already has returns a copy at once, as
   happens when `fit_within` finds that the image fits.
+- npm: `resize` weights the color of RGBA pixels by their alpha. A canvas
+  holds black under transparent pixels, and that black used to darken the
+  edges of a logo or icon made smaller. Pixels without transparency come
+  out as before. Four channels that are not RGBA are no longer filtered
+  independently, unless the fourth is 255 throughout.
 
 ## 0.18.1
 

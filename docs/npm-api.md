@@ -44,7 +44,7 @@ interface Image {
   data: Uint8Array;   // width * height * channels bytes, interleaved, top row first
   width: number;
   height: number;
-  channels: 1 | 3 | 4; // gray, RGB, RGBA (or any four-channel layout)
+  channels: 1 | 3 | 4; // gray, RGB, RGBA
 }
 ```
 
@@ -141,7 +141,8 @@ the pixels as they are.
 
 ## `resize(image, width, height, options?)`
 
-Resize with a Lanczos3 filter. 4 channels are filtered independently.
+Resize with a Lanczos3 filter. 4 channels are RGBA: color is weighted by
+alpha, so what a transparent pixel holds does not show.
 The new width and height must be from 1 to 65535, as for a JPEG. Results
 over 100 megapixels are refused, and so is a new width that, times the old
 height, is over 100 megapixels (the most the filter may have to hold).
