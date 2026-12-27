@@ -23,6 +23,7 @@ use crate::huffman::{BitWriter, HuffTable, build_huff_table, emit_dht};
 use crate::mpf::append_tail;
 use crate::progressive::encode_progressive_scans;
 use crate::symbols::{for_each_symbol, symbol_stats};
+use std::rc::Rc;
 
 /// Cap on total allocated coefficient blocks (~1 GiB of coefficients),
 /// so a forged SOF header cannot demand an absurd allocation.
@@ -80,11 +81,12 @@ pub fn optimize_jpeg_baseline_with(data: &[u8], limits: &Limits) -> Option<Vec<u
 /// [`upright_jpeg_with`](crate::upright_jpeg_with)). Input beyond a limit is refused with
 /// `None` before anything is allocated for it.
 ///
-/// Memory is decided by the frame header alone: a file of a few hundred
+/// Memory is decided by the frame header, not the file size: a file of a few hundred
 /// bytes can declare a frame of hundreds of millions of pixels, and
-/// decoding it to pixels costs up to about 7 bytes per pixel for color
-/// and 9 for CMYK, output included, whatever the file size: 0.7 GB and
-/// 0.9 GB for a 100-megapixel frame. Re-coding ([`optimize_jpeg_with`],
+/// decoding it to pixels costs little more than the output: 3 bytes per pixel for color and 4 for CMYK, 0.3 GB and
+/// 0.4 GB for a 100-megapixel frame. (On top come the few rows being
+/// worked on, and up to about 11 KB per scan, which counts only with
+/// `max_scans` raised far.) Re-coding ([`optimize_jpeg_with`],
 /// [`upright_jpeg_with`](crate::upright_jpeg_with)) also depends on the
 /// content and can take more: about 22 bytes per pixel for color and 29
 /// for CMYK, result included, measured on noise at quality 100 without
@@ -112,8 +114,10 @@ pub struct Limits {
     /// successive-approximation order, which codes each coefficient in at
     /// most 14 scans, so decoding a frame costs at most a few times what
     /// its pixel count suggests (as memory does, time follows the frame
-    /// size; `max_pixels` bounds both). Default 128; real files use about
-    /// 10 at most.
+    /// size; `max_pixels` bounds both). Decoding to pixels also keeps up to
+    /// about 11 KB for each scan until it is done, so a limit in the
+    /// thousands lets a file of many small scans take many times its own
+    /// size. Default 128; real files use about 10 at most.
     pub max_scans: u32,
 }
 
@@ -504,14 +508,35 @@ struct ScanComp {
 /// ids 1..=N, so the lossless path only takes id sets that are safe to
 /// renumber; the pixel decoder never re-emits them and can take any.
 pub(crate) fn parse_and_decode(data: &[u8], any_ids: bool, limits: &Limits) -> Option<Parsed> {
+    parse(data, any_ids, limits, None)
+}
+
+/// Parse a JPEG for the pixel decoder, leaving its scans to be decoded:
+/// each is ready to go through the frame, and the components' `blocks`
+/// have room for one MCU row. What [`parse_and_decode`] checks in the
+/// coefficients is left to the caller: [`Scan::mcu_row`], [`Scan::end`]
+/// and [`in_range`].
+pub(crate) fn parse_scans<'a>(data: &'a [u8], limits: &Limits) -> Option<(Parsed, Vec<Scan<'a>>)> {
+    let mut scans = Vec::new();
+    let p = parse(data, true, limits, Some(&mut scans))?;
+    Some((p, scans))
+}
+
+/// The two above: with `later`, scans go there instead of being decoded.
+fn parse<'a>(
+    data: &'a [u8],
+    any_ids: bool,
+    limits: &Limits,
+    mut later: Option<&mut Vec<Scan<'a>>>,
+) -> Option<Parsed> {
     if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
         return None;
     }
     let mut pos = 2usize;
     let mut meta: Vec<core::ops::Range<usize>> = Vec::new();
     let mut dqt: Vec<core::ops::Range<usize>> = Vec::new();
-    let mut dc_tables: [Option<DecHuff>; 4] = [None, None, None, None];
-    let mut ac_tables: [Option<DecHuff>; 4] = [None, None, None, None];
+    let mut dc_tables: Tables = [None, None, None, None];
+    let mut ac_tables: Tables = [None, None, None, None];
     let mut frame: Option<(bool, u16, u16)> = None; // (progressive, w, h)
     let mut frame_at = 0usize;
     let mut scan_at = 0usize;
@@ -617,9 +642,9 @@ pub(crate) fn parse_and_decode(data: &[u8], any_ids: bool, limits: &Limits) -> O
                     }
                     let t = DecHuff::build(counts, &payload[p + 17..p + 17 + total])?;
                     if tc == 0 {
-                        dc_tables[th] = Some(t);
+                        dc_tables[th] = Some(t.into());
                     } else {
-                        ac_tables[th] = Some(t);
+                        ac_tables[th] = Some(t.into());
                     }
                     p += 17 + total;
                 }
@@ -689,7 +714,7 @@ pub(crate) fn parse_and_decode(data: &[u8], any_ids: bool, limits: &Limits) -> O
                         bw,
                         aw: ceil_div(cw, 8),
                         ah: ceil_div(ch, 8),
-                        blocks: vec![[0i16; 64]; bw * bh],
+                        blocks: vec![[0i16; 64]; bw * if later.is_some() { v } else { bh }],
                     });
                 }
                 frame = Some((marker == 0xC2, width, height));
@@ -749,20 +774,30 @@ pub(crate) fn parse_and_decode(data: &[u8], any_ids: bool, limits: &Limits) -> O
                         state.fill(al as i8);
                     }
                 }
-                let end = decode_scan(
+                let mut scan = Scan::new(
                     data,
                     pos,
-                    &mut comps,
-                    &sc,
+                    comps.len(),
+                    sc,
                     (ss, se, ah, al),
                     progressive,
-                    ns,
-                    mcu_w,
-                    mcu_h,
                     restart_interval,
-                    &dc_tables,
-                    &ac_tables,
+                    (&dc_tables, &ac_tables),
                 )?;
+                let end = match &mut later {
+                    Some(scans) => {
+                        scans.push(scan);
+                        // The next marker after its data is found from
+                        // here too: restarts are skipped above.
+                        pos
+                    }
+                    None => {
+                        for my in 0..mcu_h {
+                            scan.mcu_row(&mut comps, my, my, mcu_w)?;
+                        }
+                        scan.end()?
+                    }
+                };
                 seen_scan = true;
                 pos = end;
             }
@@ -776,19 +811,8 @@ pub(crate) fn parse_and_decode(data: &[u8], any_ids: bool, limits: &Limits) -> O
     if !seen_scan {
         return None;
     }
-    // Re-encoding as baseline requires every coefficient in the T.81
-    // 8-bit-precision range (DC in [-1024, 1023] keeps every DPCM diff in
-    // category <= 11). Valid files always satisfy this.
-    for c in &comps {
-        for blk in &c.blocks {
-            // Branch-free min/max over the AC part (vectorizes), DC apart.
-            let (lo, hi) = blk[1..]
-                .iter()
-                .fold((0i16, 0i16), |(lo, hi), &v| (lo.min(v), hi.max(v)));
-            if blk[0] < -1024 || blk[0] > 1023 || lo < -1023 || hi > 1023 {
-                return None;
-            }
-        }
+    if !comps.iter().all(|c| in_range(&c.blocks)) {
+        return None;
     }
     let complete = !progressive || approx.iter().all(|a| a.iter().all(|&al| al == 0));
     Some(Parsed {
@@ -812,153 +836,217 @@ pub(crate) fn parse_and_decode(data: &[u8], any_ids: bool, limits: &Limits) -> O
 
 // ---------------------------------------------------------- scan decoding
 
-/// Decode one scan's entropy data starting at `pos`; returns the position
-/// just past it. Coefficients accumulate into `comps[..].blocks` in zigzag
-/// order, exactly as the crate's emitters expect them.
-#[allow(clippy::too_many_arguments)]
-fn decode_scan(
-    data: &[u8],
-    pos: usize,
-    comps: &mut [FComp],
-    sc: &[ScanComp],
-    (ss, se, ah, al): (usize, usize, u32, u32),
-    progressive: bool,
-    ns: usize,
-    mcu_w: usize,
-    mcu_h: usize,
+/// Huffman tables by destination, shared by the scans that use them.
+type Tables = [Option<Rc<DecHuff>>; 4];
+
+/// Whether every coefficient is in the T.81 8-bit-precision range, which
+/// re-encoding as baseline requires (DC in [-1024, 1023] keeps every DPCM
+/// diff in category <= 11). Valid files always satisfy this.
+pub(crate) fn in_range(blocks: &[[i16; 64]]) -> bool {
+    blocks.iter().all(|blk| {
+        // Branch-free min/max over the AC part (vectorizes), DC apart.
+        let (lo, hi) = blk[1..]
+            .iter()
+            .fold((0i16, 0i16), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+        blk[0] >= -1024 && blk[0] <= 1023 && lo >= -1023 && hi <= 1023
+    })
+}
+
+/// What a scan codes. Sequential scans have all coefficients; progressive
+/// ones the DC or a band of AC, for the first time or one bit more.
+#[derive(Clone, Copy)]
+enum Kind {
+    Seq,
+    DcFirst,
+    DcRefine,
+    AcFirst,
+    AcRefine,
+}
+
+/// One scan on its way through the frame. Coefficients accumulate in the
+/// components' `blocks` in zigzag order, exactly as the crate's emitters
+/// expect them. A refinement scan needs what the scans before it left in
+/// the same blocks, so for each MCU row the scans go in file order.
+pub(crate) struct Scan<'a> {
+    r: BitReader<'a>,
+    sc: Vec<ScanComp>,
+    kind: Kind,
+    ss: usize,
+    se: usize,
+    al: u32,
+    /// Restart interval, 0 for none.
     ri: usize,
-    dc_tables: &[Option<DecHuff>; 4],
-    ac_tables: &[Option<DecHuff>; 4],
-) -> Option<usize> {
-    if al > 13 {
-        return None;
-    }
-    let mut r = BitReader::new(data, pos);
-    let mut preds = vec![0i32; comps.len()];
-    let mut eobrun = 0u32;
-    let mut units_done = 0usize;
-    let mut rst = 0u8;
+    dc: Tables,
+    ac: Tables,
+    /// DC prediction by component.
+    preds: Vec<i32>,
+    eobrun: u32,
+    /// Units since the last restart, and the number of the next one. One
+    /// unit is an MCU (interleaved) or a single block (one component).
+    units_done: usize,
+    rst: u8,
+    /// The current unit's blocks: (index in `sc`, index in `blocks`).
+    unit: Vec<(usize, usize)>,
+}
 
-    // DC band (sequential scans are ss == 0 too, handled separately below).
-    enum Kind {
-        Seq,
-        DcFirst,
-        DcRefine,
-        AcFirst,
-        AcRefine,
-    }
-    let kind = if !progressive {
-        if ss != 0 || se != 63 || ah != 0 || al != 0 {
+impl<'a> Scan<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        data: &'a [u8],
+        pos: usize,
+        n: usize,
+        sc: Vec<ScanComp>,
+        (ss, se, ah, al): (usize, usize, u32, u32),
+        progressive: bool,
+        ri: usize,
+        (dc, ac): (&Tables, &Tables),
+    ) -> Option<Self> {
+        if al > 13 {
             return None;
         }
-        Kind::Seq
-    } else if ss == 0 {
-        if se != 0 {
-            return None; // progressive DC scan carries DC only
-        }
-        if ah == 0 {
-            Kind::DcFirst
-        } else {
-            if ah != al + 1 {
+        let kind = if !progressive {
+            if ss != 0 || se != 63 || ah != 0 || al != 0 {
                 return None;
             }
-            Kind::DcRefine
-        }
-    } else {
-        if ns != 1 || ss > se || se > 63 {
-            return None;
-        }
-        if ah == 0 {
-            Kind::AcFirst
-        } else {
-            if ah != al + 1 {
+            Kind::Seq
+        } else if ss == 0 {
+            if se != 0 || (ah != 0 && ah != al + 1) {
                 return None;
             }
-            Kind::AcRefine
-        }
-    };
-
-    // One "unit" is an MCU (interleaved) or a single block (ns == 1).
-    let units = if ns > 1 {
-        mcu_w * mcu_h
-    } else {
-        let c = &comps[sc[0].ci];
-        c.aw * c.ah
-    };
-
-    let mut unit_blocks: Vec<(usize, usize)> = Vec::new();
-    for u in 0..units {
-        if ri > 0 && units_done == ri {
-            r.restart(rst)?;
-            rst = (rst + 1) & 7;
-            preds.iter_mut().for_each(|p| *p = 0);
-            eobrun = 0;
-            units_done = 0;
-        }
-        units_done += 1;
-        unit_blocks.clear();
-        if ns > 1 {
-            let (my, mx) = (u / mcu_w, u % mcu_w);
-            for (si, s) in sc.iter().enumerate() {
-                let c = &comps[s.ci];
-                for dy in 0..c.v {
-                    for dx in 0..c.h {
-                        unit_blocks.push((si, (my * c.v + dy) * c.bw + (mx * c.h + dx)));
-                    }
-                }
+            if ah == 0 {
+                Kind::DcFirst
+            } else {
+                Kind::DcRefine
             }
         } else {
-            let c = &comps[sc[0].ci];
-            unit_blocks.push((0, (u / c.aw) * c.bw + (u % c.aw)));
-        }
+            if sc.len() != 1 || ss > se || se > 63 || (ah != 0 && ah != al + 1) {
+                return None;
+            }
+            if ah == 0 {
+                Kind::AcFirst
+            } else {
+                Kind::AcRefine
+            }
+        };
+        Some(Scan {
+            r: BitReader::new(data, pos),
+            sc,
+            kind,
+            ss,
+            se,
+            al,
+            ri,
+            dc: dc.clone(),
+            ac: ac.clone(),
+            preds: vec![0; n],
+            eobrun: 0,
+            units_done: 0,
+            rst: 0,
+            unit: Vec::new(),
+        })
+    }
 
-        for &(si, bi) in unit_blocks.iter() {
-            let s = &sc[si];
-            let ci = s.ci;
-            let blk = &mut comps[ci].blocks[bi];
-            match kind {
-                Kind::Seq => {
-                    let dc = dc_tables[s.dc].as_ref()?;
-                    let ac = ac_tables[s.ac].as_ref()?;
-                    decode_block_seq(&mut r, blk, dc, ac, &mut preds[ci])?;
+    /// Decode the next MCU row, `my` of the frame, into row `at` of what
+    /// the components' `blocks` hold: `my` itself when that is the whole
+    /// frame.
+    pub(crate) fn mcu_row(
+        &mut self,
+        comps: &mut [FComp],
+        my: usize,
+        at: usize,
+        mcu_w: usize,
+    ) -> Option<()> {
+        let (rows, cols) = if self.sc.len() > 1 {
+            (0..1, mcu_w)
+        } else {
+            let c = &comps[self.sc[0].ci];
+            (0..c.v.min(c.ah.saturating_sub(my * c.v)), c.aw)
+        };
+        let Scan {
+            r,
+            sc,
+            ss,
+            se,
+            al,
+            eobrun,
+            unit,
+            ..
+        } = self;
+        let (ss, se, al) = (*ss, *se, *al);
+        for row in rows {
+            for mx in 0..cols {
+                if self.ri > 0 && self.units_done == self.ri {
+                    r.restart(self.rst)?;
+                    self.rst = (self.rst + 1) & 7;
+                    self.preds.fill(0);
+                    *eobrun = 0;
+                    self.units_done = 0;
                 }
-                Kind::DcFirst => {
-                    let dc = dc_tables[s.dc].as_ref()?;
-                    let t = r.huff(dc)? as u32;
-                    if t > 11 {
-                        return None;
+                self.units_done += 1;
+                unit.clear();
+                if sc.len() > 1 {
+                    for (si, s) in sc.iter().enumerate() {
+                        let c = &comps[s.ci];
+                        for dy in 0..c.v {
+                            for dx in 0..c.h {
+                                unit.push((si, (at * c.v + dy) * c.bw + (mx * c.h + dx)));
+                            }
+                        }
                     }
-                    let diff = if t > 0 { extend(r.bits(t)?, t) } else { 0 };
-                    preds[ci] += diff;
-                    let v = preds[ci] << al;
-                    if v < i16::MIN as i32 || v > i16::MAX as i32 {
-                        return None;
+                } else {
+                    let c = &comps[sc[0].ci];
+                    unit.push((0, (at * c.v + row) * c.bw + mx));
+                }
+                for &(si, bi) in unit.iter() {
+                    let s = &sc[si];
+                    let blk = &mut comps[s.ci].blocks[bi];
+                    let pred = &mut self.preds[s.ci];
+                    match self.kind {
+                        Kind::Seq => {
+                            let dc = self.dc[s.dc].as_deref()?;
+                            let ac = self.ac[s.ac].as_deref()?;
+                            decode_block_seq(r, blk, dc, ac, pred)?;
+                        }
+                        Kind::DcFirst => {
+                            let dc = self.dc[s.dc].as_deref()?;
+                            let t = r.huff(dc)? as u32;
+                            if t > 11 {
+                                return None;
+                            }
+                            let diff = if t > 0 { extend(r.bits(t)?, t) } else { 0 };
+                            *pred += diff;
+                            let v = *pred << al;
+                            if v < i16::MIN as i32 || v > i16::MAX as i32 {
+                                return None;
+                            }
+                            blk[0] = v as i16;
+                        }
+                        Kind::DcRefine => {
+                            if r.bit()? == 1 {
+                                blk[0] |= (1i32 << al) as i16;
+                            }
+                        }
+                        Kind::AcFirst => {
+                            let ac = self.ac[s.ac].as_deref()?;
+                            decode_block_ac_first(r, blk, ac, ss, se, al, eobrun)?;
+                        }
+                        Kind::AcRefine => {
+                            let ac = self.ac[s.ac].as_deref()?;
+                            decode_block_ac_refine(r, blk, ac, ss, se, al, eobrun)?;
+                        }
                     }
-                    blk[0] = v as i16;
-                }
-                Kind::DcRefine => {
-                    if r.bit()? == 1 {
-                        blk[0] |= (1i32 << al) as i16;
-                    }
-                }
-                Kind::AcFirst => {
-                    let ac = ac_tables[s.ac].as_ref()?;
-                    decode_block_ac_first(&mut r, blk, ac, ss, se, al, &mut eobrun)?;
-                }
-                Kind::AcRefine => {
-                    let ac = ac_tables[s.ac].as_ref()?;
-                    decode_block_ac_refine(&mut r, blk, ac, ss, se, al, &mut eobrun)?;
                 }
             }
         }
-    }
-    if eobrun != 0 {
-        return None; // EOB run promising more blocks than the scan has
+        Some(())
     }
 
-    // Entropy data ends at the next marker; the reader stopped in front of
-    // it (any buffered leftover bits are padding).
-    Some(r.pos)
+    /// After the last MCU row: where the scan's data ends, which is at the
+    /// next marker or before it (any buffered leftover bits are padding).
+    /// `None` if an EOB run promises more blocks than the scan has.
+    pub(crate) fn end(&self) -> Option<usize> {
+        (self.eobrun == 0).then_some(self.r.pos)
+    }
 }
 
 fn decode_block_seq(
@@ -1639,6 +1727,65 @@ mod tests {
         }
         f.extend([0xFF, 0xD9]);
         f
+    }
+
+    #[test]
+    fn an_eob_run_must_end_with_the_scan() {
+        let mut j = eob_run_file(&[0x00]);
+        assert!(crate::decode_jpeg(&j).is_some() && optimize_jpeg(&j).is_some());
+        // The same run with extra bits 000001: 65 blocks, in a scan of 64.
+        let at = j.len() - 3;
+        assert_eq!(j[at], 0x01);
+        j[at] = 0x03;
+        assert!(crate::decode_jpeg(&j).is_none() && optimize_jpeg(&j).is_none());
+    }
+
+    /// A 16-pixel-wide baseline grayscale file, DC quantizer 16. The codes
+    /// are 0, 10 and 110 for DC categories 0, 3 and 11, and 0 for EOB.
+    fn gray_file(height: u8, restart: u8, scan: &[u8]) -> Vec<u8> {
+        let mut f = vec![0xFF, 0xD8, 0xFF, 0xDB, 0, 67, 0];
+        f.extend([16; 64]);
+        f.extend([0xFF, 0xC0, 0, 11, 8, 0, height, 0, 16, 1, 1, 0x11, 0]);
+        f.extend([0xFF, 0xC4, 0, 22, 0x00, 1, 1, 1]);
+        f.extend([0; 13]);
+        f.extend([0, 3, 11]);
+        f.extend([0xFF, 0xC4, 0, 20, 0x10, 1]);
+        f.extend([0; 15]);
+        f.push(0);
+        f.extend([0xFF, 0xDD, 0, 4, 0, restart]);
+        f.extend([0xFF, 0xDA, 0, 8, 1, 1, 0x00, 0, 63, 0]);
+        f.extend(scan);
+        f.extend([0xFF, 0xD9]);
+        f
+    }
+
+    #[test]
+    fn restart_intervals_run_over_mcu_rows() {
+        // 2 x 4 blocks, restarts after every third. The first block of an
+        // interval has the DC difference 4, 5 and 6, the others 0.
+        let scan = [0xA0, 0x3F, 0xFF, 0xD0, 0xA8, 0x3F, 0xFF, 0xD1, 0xB0];
+        let j = gray_file(32, 3, &scan);
+        let want = [136, 136, 136, 138, 138, 138, 140, 140];
+        let px = crate::decode_jpeg(&j).unwrap().pixels;
+        for (i, p) in px.iter().enumerate() {
+            assert_eq!(*p, want[i / 128 * 2 + i % 16 / 8], "pixel {i}");
+        }
+        for out in [optimize_jpeg(&j), optimize_jpeg_baseline(&j)] {
+            assert_eq!(crate::decode_jpeg(&out.unwrap()).unwrap().pixels, px);
+        }
+    }
+
+    #[test]
+    fn coefficients_out_of_range_are_refused() {
+        // One DC difference of -1024, the least there is, and of 1024, one
+        // too many.
+        for (scan, fits) in [([0xCF, 0xFD], true), ([0xD0, 0x01], false)] {
+            let mut j = gray_file(8, 0, &scan);
+            let sof = j.windows(2).position(|b| b == [0xFF, 0xC0]).unwrap();
+            j[sof + 8] = 8; // one block wide
+            assert_eq!(crate::decode_jpeg(&j).is_some(), fits);
+            assert_eq!(optimize_jpeg(&j).is_some(), fits);
+        }
     }
 
     #[test]

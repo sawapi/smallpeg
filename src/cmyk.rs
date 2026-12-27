@@ -21,10 +21,10 @@
 
 use crate::component::{Component, interleave_order};
 use crate::dct::dequant_scale;
-use crate::decode::{Upsampler, sample_planes, ycc_row};
+use crate::decode::{decode_rows, ycc_row};
 use crate::dering::Dering;
 use crate::document::encode_document;
-use crate::optimize::{Limits, parse_and_decode};
+use crate::optimize::Limits;
 use crate::quant::scaled_quant_table;
 use crate::{
     Encoder, HF_BLEND_MAX, QuantPreset, Sampling, ceil_div, compress_luma_table, is_gradient,
@@ -88,10 +88,30 @@ pub fn decode_cmyk(jpeg: &[u8]) -> Option<CmykImage> {
 /// [`decode_cmyk`] with caller-chosen [`Limits`]; `None` also when the
 /// input exceeds them.
 pub fn decode_cmyk_with(jpeg: &[u8], limits: &Limits) -> Option<CmykImage> {
-    let mut p = parse_and_decode(jpeg, true, limits)?;
-    if p.comps.len() != 4 {
-        return None;
-    }
+    let mut rgb: Vec<[u8; 3]> = Vec::new();
+    let (p, pixels) = decode_rows(
+        jpeg,
+        limits,
+        |n| n == 4,
+        |p, r, out| {
+            let out = out.as_chunks_mut::<4>().0;
+            if p.adobe.is_some_and(|t| t != 0) {
+                // YCCK carries 255 - C etc. through the YCbCr transform.
+                rgb.resize(out.len(), [0; 3]);
+                ycc_row(r[0], r[1], r[2], &mut rgb);
+                for ((px, c), &k) in out.iter_mut().zip(&rgb).zip(r[3]) {
+                    *px = [255 - c[0], 255 - c[1], 255 - c[2], k];
+                }
+            } else {
+                for (px, (((&c, &m), &yy), &k)) in out
+                    .iter_mut()
+                    .zip(r[0].iter().zip(r[1]).zip(r[2]).zip(r[3]))
+                {
+                    *px = [c, m, yy, k];
+                }
+            }
+        },
+    )?;
     // The conventional rule for four components: APP14 transform 0 is CMYK, any
     // other value is YCCK; without an APP14 the file is plain CMYK.
     let adobe = p.adobe.map(|t| {
@@ -101,34 +121,9 @@ pub fn decode_cmyk_with(jpeg: &[u8], limits: &Limits) -> Option<CmykImage> {
             AdobeTransform::Ycck
         }
     });
-    let (w, h) = (p.width as usize, p.height as usize);
-    let planes = sample_planes(&mut p)?;
-    let mut ups: Vec<Upsampler> = (0..4).map(|i| Upsampler::new(&planes[i], &p, i)).collect();
-
-    let ycck = adobe == Some(AdobeTransform::Ycck);
-    let mut pixels = vec![0u8; w * h * 4];
-    let mut rgb = vec![[0u8; 3]; if ycck { w } else { 0 }];
-    for (y, o) in pixels.chunks_exact_mut(w * 4).enumerate() {
-        ups.iter_mut().for_each(|u| u.advance(y));
-        let r: [&[u8]; 4] = core::array::from_fn(|i| ups[i].row());
-        let o = o.as_chunks_mut::<4>().0;
-        if ycck {
-            // YCCK carries 255 - C etc. through the YCbCr transform.
-            ycc_row(r[0], r[1], r[2], &mut rgb);
-            for ((px, c), &k) in o.iter_mut().zip(&rgb).zip(r[3]) {
-                *px = [255 - c[0], 255 - c[1], 255 - c[2], k];
-            }
-        } else {
-            for (px, (((&c, &m), &yy), &k)) in
-                o.iter_mut().zip(r[0].iter().zip(r[1]).zip(r[2]).zip(r[3]))
-            {
-                *px = [c, m, yy, k];
-            }
-        }
-    }
     Some(CmykImage {
-        width: w as u32,
-        height: h as u32,
+        width: p.width as u32,
+        height: p.height as u32,
         pixels,
         adobe,
     })
