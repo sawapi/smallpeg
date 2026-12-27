@@ -8,7 +8,7 @@ pub(super) const PRED_ZERO: u32 = 0;
 pub(super) const PRED_GRADIENT: u32 = 5;
 pub(super) const PRED_WEIGHTED: u32 = 6;
 pub(super) const PROP_STREAM: u32 = 1;
-const PROP_WP: u32 = 15;
+pub(super) const PROP_WP: u32 = 15;
 
 /// A meta-adaptive tree as built: a property threshold splits the values
 /// above it to the left.
@@ -105,7 +105,8 @@ impl Tree {
         t
     }
 
-    fn leaf(&self, props: &[i32; 16]) -> (u32, u32) {
+    /// The predictor and context of the leaf that `props` leads to.
+    pub(super) fn leaf(&self, props: &[i32; 16]) -> (u32, u32) {
         let mut i = 0;
         loop {
             match self.nodes[i] {

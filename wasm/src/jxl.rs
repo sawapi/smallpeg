@@ -30,8 +30,8 @@ impl Jxl {
 #[wasm_bindgen]
 pub fn to_jxl(jpeg: &[u8], reconstruction: bool) -> Option<Jxl> {
     // The default limit of 100 megapixels stands: the worst case measured
-    // at that size (noise at quality 100 and full chroma) takes about 3 GB
-    // of the 4 GB a WebAssembly module can address.
+    // at that size (noise at quality 100 and full chroma) takes about
+    // 1.5 GB of the 4 GB a WebAssembly module can address.
     let options = smallpeg::JxlOptions::default().reconstruction(reconstruction);
     smallpeg::jpeg_to_jxl_with(jpeg, &options).map(|out| Jxl {
         data: out.data,

@@ -10,7 +10,8 @@ pub(super) struct Bits {
 
 impl Bits {
     pub(super) fn put(&mut self, nbits: u32, v: u64) {
-        debug_assert!(nbits <= 32 && (nbits == 32 || v < 1u64 << nbits));
+        // Fewer than 8 bits wait in `acc`, so 56 more fit.
+        debug_assert!(nbits <= 56 && v < 1u64 << nbits);
         self.acc |= v << self.n;
         self.n += nbits;
         while self.n >= 8 {
