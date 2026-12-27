@@ -5,6 +5,14 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+- Resizing takes far less memory and is faster, with the same output. It
+  keeps the few source rows under the filter instead of the whole image
+  filtered in one direction: halving a 12-megapixel photo peaks at 10 MB
+  instead of 83. The linear-light functions look the sRGB curve up in a
+  table. On npm the first `resize` of a page gains the most.
+- Resizing to the size an image already has returns a copy at once, as
+  happens when `fit_within` finds that the image fits.
+
 ## 0.18.1
 
 Decoding takes less memory. The API is unchanged.

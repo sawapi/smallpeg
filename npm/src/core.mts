@@ -196,8 +196,8 @@ export interface Api {
 const MAX_U32 = 0xffff_ffff;
 
 /**
- * Largest resize output and working image (new width by old height), the
- * same 100 megapixels the decoder accepts.
+ * Largest resize output, and new width by old height (the most the filter
+ * may have to hold), the same 100 megapixels the decoder accepts.
  */
 const MAX_PIXELS = 100_000_000;
 

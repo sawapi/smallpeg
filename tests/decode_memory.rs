@@ -1,13 +1,15 @@
-//! Peak heap use of decoding, against the figures the `Limits` docs and
+//! Peak heap use of decoding and resizing, against the figures the `Limits` docs and
 //! the CHANGELOG give. The output says nothing about it, so keeping more
-//! than the rows being decoded would otherwise go unnoticed.
+//! than the rows being worked on would otherwise go unnoticed.
 //!
 //! An integration test because the counting allocator needs `unsafe`,
 //! which the library forbids, and a process of its own. Keep it to one
 //! `#[test]`: tests of one file run at the same time and would be counted
 //! together.
 
-use smallpeg::{AdobeTransform, Encoder, Sampling, decode_cmyk, decode_jpeg};
+use smallpeg::{
+    AdobeTransform, Encoder, Sampling, decode_cmyk, decode_jpeg, resize_rgb, resize_rgb_linear,
+};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -57,7 +59,7 @@ fn peak_per_pixel<T>(pixels: u32, f: impl FnOnce() -> T) -> f64 {
 }
 
 #[test]
-fn decoding_stays_within_the_documented_memory() {
+fn decoding_and_resizing_stay_within_the_documented_memory() {
     // Whole MCUs at every sampling, and large enough that tables and row
     // buffers are a small part of the total.
     let (w, h) = (1024u32, 1024u32);
@@ -91,6 +93,13 @@ fn decoding_stays_within_the_documented_memory() {
     let cmyk = Encoder::new(85).encode_cmyk(&samples, w, h, Some(AdobeTransform::Cmyk));
     let peak = peak_per_pixel(px, || decode_cmyk(&cmyk).expect("CMYK"));
     measured.push(("CMYK", peak, 4.0));
+
+    // Halving: 3/4 byte per source pixel for the result, and 13 filtered
+    // rows. Holding the whole filtered image would take 6 more.
+    let half = peak_per_pixel(px, || resize_rgb(rgb, w, h, w / 2, h / 2));
+    measured.push(("resize", half, 0.75));
+    let half = peak_per_pixel(px, || resize_rgb_linear(rgb, w, h, w / 2, h / 2));
+    measured.push(("resize, linear", half, 0.75));
 
     for (name, peak, output) in measured {
         println!("{name}: {peak:.3} bytes per pixel, output {output}");

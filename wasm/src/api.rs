@@ -210,7 +210,7 @@ pub fn apply_orientation(
     })
 }
 
-/// Largest resize result or working image, as for decoding.
+/// Largest resize result, and new width by old height, as for decoding.
 const MAX_RESIZE_PIXELS: u64 = 100_000_000;
 
 /// Lanczos3 resize; `linear` filters gray or RGB in linear light.
@@ -239,9 +239,10 @@ pub fn resize(
             "smallpeg: the new width and height are limited to 65535",
         ));
     }
-    // The filter's working image is new width by old height, then the
-    // result: bounded like decoding, rather than left to run out of memory
-    // (or overflow 32-bit sizes) and trap the instance.
+    // The filter holds up to new width by old height (all of it when the
+    // height shrinks to a few rows), then the result: bounded like
+    // decoding, rather than left to run out of memory (or overflow 32-bit
+    // sizes) and trap the instance.
     let work = new_width as u64 * new_height.max(height) as u64;
     if work > MAX_RESIZE_PIXELS {
         return Err(JsError::new(&format!(
