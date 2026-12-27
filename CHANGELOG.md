@@ -5,6 +5,10 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+## 0.18.1
+
+Decoding takes less memory. The API is unchanged.
+
 - Decoding to pixels (`decode_jpeg`, `decode_cmyk`) takes little more
   memory than the output, for progressive files too: it goes through the
   file a few rows at a time instead of keeping the whole image's
@@ -12,6 +16,7 @@ entries before it record development that preceded publication.
   bytes per pixel for RGB 4:4:4, 4.5 to 3.1 for 4:2:0, 3 to 1.1 for
   grayscale and 9 to 4.2 for CMYK (for large images). The output is
   unchanged.
+- The examples in the READMEs run as they are.
 
 ## 0.18.0
 
