@@ -146,8 +146,9 @@ function run(lib, name) {
   // A thin, very long result is cheap in pixels but not in filter tables.
   assert.throws(() => lib.resize({ data: new Uint8Array(3), width: 1, height: 1 }, 100000000, 1), RangeError);
   assert.throws(() => lib.resize(rgb, 70000, 70000), RangeError);
-  // The working image (new width by old height) is bounded too: a tall
-  // source made very wide must not run the wasm out of memory.
+  // New width by old height is bounded too, as the filter can need all of
+  // it at once: a tall source made very wide must not run the wasm out of
+  // memory.
   const tall = { data: new Uint8Array(600000), width: 1, height: 600000, channels: 1 };
   assert.throws(() => lib.resize(tall, 1000, 1), (e) => e instanceof RangeError && /working space/.test(e.message));
   assert.equal(lib.resize(tall, 100, 1).data.length, 100, `${name}: usable after the refusal`);

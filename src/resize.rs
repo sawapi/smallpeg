@@ -4,7 +4,10 @@
 //!
 //! Separable two-pass resampling (horizontal, then vertical) with
 //! precomputed normalized weights per destination index. Intermediates stay
-//! f32 so rounding and clamping happen exactly once, at the end.
+//! f32 so rounding and clamping happen exactly once, at the end. Only the
+//! source rows under the vertical filter are kept filtered, not the image.
+
+use std::sync::OnceLock;
 
 const LOBES: f32 = 3.0;
 
@@ -68,6 +71,95 @@ fn linear_to_srgb(l: f32) -> u8 {
     (c * 255.0).round() as u8
 }
 
+/// [`linear_to_srgb`] by table, for one call per output sample: `powf` took
+/// up to a third of a linear-light resize. Same result for every value, as
+/// the function never decreases.
+struct ToSrgb {
+    /// Code at the start of each 1/4096 step.
+    first: [u8; 4097],
+    /// Least value that gives each code; the last is out of reach.
+    least: [f32; 257],
+}
+
+impl ToSrgb {
+    fn get() -> &'static ToSrgb {
+        static TABLE: OnceLock<ToSrgb> = OnceLock::new();
+        TABLE.get_or_init(|| {
+            let first = std::array::from_fn(|i| linear_to_srgb(i as f32 / 4096.0));
+            let mut least = [f32::INFINITY; 257];
+            least[0] = 0.0;
+            for (code, l) in least[..256].iter_mut().enumerate().skip(1) {
+                // Bisect over the bit patterns, which sort like the values.
+                let (mut below, mut at) = (0f32.to_bits(), 1f32.to_bits());
+                while at - below > 1 {
+                    let mid = below + (at - below) / 2;
+                    if linear_to_srgb(f32::from_bits(mid)) as usize >= code {
+                        at = mid;
+                    } else {
+                        below = mid;
+                    }
+                }
+                *l = f32::from_bits(at);
+            }
+            ToSrgb { first, least }
+        })
+    }
+
+    #[inline]
+    fn code(&self, l: f32) -> u8 {
+        let l = l.clamp(0.0, 1.0);
+        let mut code = self.first[(l * 4096.0) as usize] as usize;
+        while l >= self.least[code + 1] {
+            code += 1;
+        }
+        code as u8
+    }
+}
+
+// The three below stay functions of their own: WebAssembly engines swap in
+// optimized code between calls, so with everything in one function the
+// first resize, often the only one, ran several times slower.
+
+/// Filter one source row across.
+#[inline(never)]
+fn across<const N: usize>(row: &[u8], out: &mut [f32], cx: &[Contrib], lut: &[f32; 256]) {
+    let row = row.as_chunks::<N>().0;
+    for (o, c) in out.as_chunks_mut::<N>().0.iter_mut().zip(cx) {
+        let mut acc = [0f32; N];
+        for (px, &w) in row[c.start..].iter().zip(&c.weights) {
+            for (a, &v) in acc.iter_mut().zip(px) {
+                *a += w * lut[v as usize];
+            }
+        }
+        *o = acc;
+    }
+}
+
+/// Add `w` times a filtered row to the output row being made.
+#[inline(never)]
+fn add_row(acc: &mut [f32], row: &[f32], w: f32) {
+    for (a, &v) in acc.iter_mut().zip(row) {
+        *a += w * v;
+    }
+}
+
+/// Round a finished row to 8 bits.
+#[inline(never)]
+fn to_codes(acc: &[f32], out: &mut [u8], srgb: Option<&ToSrgb>) {
+    match srgb {
+        Some(t) => {
+            for (o, &a) in out.iter_mut().zip(acc) {
+                *o = t.code(a);
+            }
+        }
+        None => {
+            for (o, &a) in out.iter_mut().zip(acc) {
+                *o = a.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
 fn resize_plane<const N: usize>(
     src: &[u8],
     sw: usize,
@@ -76,6 +168,11 @@ fn resize_plane<const N: usize>(
     dh: usize,
     linear: bool,
 ) -> Vec<u8> {
+    // The filter would give the same bytes back (the tests check it), and
+    // `fit_within` returns the size of an image that already fits.
+    if (sw, sh) == (dw, dh) {
+        return src.to_vec();
+    }
     // Sample value per 8-bit code: the code itself, or linear light.
     let mut lut = [0f32; 256];
     for (v, l) in lut.iter_mut().enumerate() {
@@ -85,51 +182,48 @@ fn resize_plane<const N: usize>(
             v as f32
         };
     }
-    // Horizontal pass: (sw x sh) -> (dw x sh), f32.
-    let cx = contributions(sw, dw);
-    let mut tmp = vec![0f32; dw * sh * N];
-    for y in 0..sh {
-        let row = &src[y * sw * N..][..sw * N];
-        let out = &mut tmp[y * dw * N..][..dw * N];
-        for (d, c) in cx.iter().enumerate() {
-            let mut acc = [0f32; N];
-            for (k, &w) in c.weights.iter().enumerate() {
-                let px = &row[(c.start + k) * N..][..N];
-                for ch in 0..N {
-                    acc[ch] += w * lut[px[ch] as usize];
-                }
-            }
-            out[d * N..][..N].copy_from_slice(&acc);
-        }
-    }
+    filter::<N>(src, (sw, sh), (dw, dh), &lut, linear.then(ToSrgb::get))
+}
 
-    // Vertical pass: accumulate whole rows for cache-friendly access.
+fn filter<const N: usize>(
+    src: &[u8],
+    (sw, sh): (usize, usize),
+    (dw, dh): (usize, usize),
+    lut: &[f32; 256],
+    srgb: Option<&ToSrgb>,
+) -> Vec<u8> {
+    let cx = contributions(sw, dw);
     let cy = contributions(sh, dh);
-    let mut out = vec![0u8; dw * dh * N];
-    let mut accrow = vec![0f32; dw * N];
-    for (dy, c) in cy.iter().enumerate() {
-        accrow.fill(0.0);
+    // Source row y, filtered across, is in row y % kept. The rows an
+    // output row reads never start before those of the one above it.
+    let n = dw * N;
+    let kept = cy.iter().map(|c| c.weights.len()).max().unwrap_or(1);
+    let mut rows = vec![0f32; n * kept];
+    let mut next = 0;
+    let mut acc = vec![0f32; n];
+    let mut out = vec![0u8; n * dh];
+    for (c, o) in cy.iter().zip(out.chunks_exact_mut(n)) {
+        next = next.max(c.start);
+        while next < c.start + c.weights.len() {
+            let row = &src[next * sw * N..][..sw * N];
+            across::<N>(row, &mut rows[next % kept * n..][..n], &cx, lut);
+            next += 1;
+        }
+        acc.fill(0.0);
         for (k, &w) in c.weights.iter().enumerate() {
-            let row = &tmp[(c.start + k) * dw * N..][..dw * N];
-            for (a, &v) in accrow.iter_mut().zip(row) {
-                *a += w * v;
-            }
+            add_row(&mut acc, &rows[(c.start + k) % kept * n..][..n], w);
         }
-        for (o, &a) in out[dy * dw * N..][..dw * N].iter_mut().zip(accrow.iter()) {
-            *o = if linear {
-                linear_to_srgb(a)
-            } else {
-                a.round().clamp(0.0, 255.0) as u8
-            };
-        }
+        to_codes(&acc, o, srgb);
     }
     out
 }
 
 /// Resize interleaved 8-bit RGB pixels with a Lanczos3 filter.
 ///
-/// Memory grows with `dw * max(sh, dh)`; bound the sizes when they come
-/// from untrusted input.
+/// Besides the result, memory holds the source rows under the filter:
+/// about `6 * max(sh / dh, 1)` rows of `dw` pixels, 4 bytes a sample. Time
+/// grows with `dw * max(sh, dh)`; bound the sizes when they come from
+/// untrusted input.
 ///
 /// # Panics
 ///
@@ -156,16 +250,18 @@ pub fn resize_rgb(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
 /// software does but averages brightness incorrectly: fine light-and-dark
 /// detail (text, hair, foliage, star fields) comes out darker than the
 /// original looks from a distance. Filtering in linear light keeps the
-/// brightness right. It takes about a quarter more time (measured
-/// reducing 12 megapixels to 2), and ringing next to hard edges lands on
+/// brightness right. It takes up to a fifth more time (measured
+/// halving 12 megapixels), and ringing next to hard edges lands on
 /// the dark side, where it is easier to see — for screenshots and line art
 /// [`resize_rgb`] can be the better pick.
 ///
 /// Assumes sRGB-encoded input (true of most JPEGs; an embedded ICC profile
 /// with a different transfer curve is not consulted).
 ///
-/// Memory grows with `dw * max(sh, dh)`; bound the sizes when they come
-/// from untrusted input.
+/// Besides the result, memory holds the source rows under the filter:
+/// about `6 * max(sh / dh, 1)` rows of `dw` pixels, 4 bytes a sample. Time
+/// grows with `dw * max(sh, dh)`; bound the sizes when they come from
+/// untrusted input.
 ///
 /// # Panics
 ///
@@ -187,8 +283,10 @@ pub fn resize_rgb_linear(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<
 /// Resize 8-bit grayscale pixels with a Lanczos3 filter in linear light,
 /// treating the values as sRGB-encoded; see [`resize_rgb_linear`].
 ///
-/// Memory grows with `dw * max(sh, dh)`; bound the sizes when they come
-/// from untrusted input.
+/// Besides the result, memory holds the source rows under the filter:
+/// about `6 * max(sh / dh, 1)` rows of `dw` pixels, 4 bytes a sample. Time
+/// grows with `dw * max(sh, dh)`; bound the sizes when they come from
+/// untrusted input.
 ///
 /// # Panics
 ///
@@ -209,8 +307,10 @@ pub fn resize_gray_linear(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec
 
 /// Resize 8-bit grayscale pixels with a Lanczos3 filter.
 ///
-/// Memory grows with `dw * max(sh, dh)`; bound the sizes when they come
-/// from untrusted input.
+/// Besides the result, memory holds the source rows under the filter:
+/// about `6 * max(sh / dh, 1)` rows of `dw` pixels, 4 bytes a sample. Time
+/// grows with `dw * max(sh, dh)`; bound the sizes when they come from
+/// untrusted input.
 ///
 /// # Panics
 ///
@@ -234,8 +334,10 @@ pub fn resize_gray(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
 /// independently and linearly, so the channel values need no
 /// interpretation: inverted ("Adobe") CMYK stays inverted.
 ///
-/// Memory grows with `dw * max(sh, dh)`; bound the sizes when they come
-/// from untrusted input.
+/// Besides the result, memory holds the source rows under the filter:
+/// about `6 * max(sh / dh, 1)` rows of `dw` pixels, 4 bytes a sample. Time
+/// grows with `dw * max(sh, dh)`; bound the sizes when they come from
+/// untrusted input.
 ///
 /// # Panics
 ///
@@ -397,10 +499,69 @@ mod tests {
     }
 
     #[test]
+    fn srgb_table_matches_the_function() {
+        let t = ToSrgb::get();
+        let check = |bits: u32| {
+            let l = f32::from_bits(bits);
+            assert_eq!(t.code(l), linear_to_srgb(l), "{l:e}");
+        };
+        // Around each change of code, and spread over 0..=1. (All of 0..=1
+        // was checked once, with a step of 1.)
+        for l in &t.least[1..256] {
+            (l.to_bits() - 200..l.to_bits() + 200).for_each(check);
+        }
+        (0..=1f32.to_bits()).step_by(1009).for_each(check);
+        for l in [-0.5, -0.0, 1.0, 1.5] {
+            assert_eq!(t.code(l), linear_to_srgb(l));
+        }
+    }
+
+    #[test]
+    fn rows_are_reused_without_mixing() {
+        // Against the two passes over the whole image, for sizes where the
+        // rows kept wrap around in different ways.
+        let (sw, sh) = (29usize, 41usize);
+        let src: Vec<u8> = (0..sw * sh * 3)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        let lut: [f32; 256] = std::array::from_fn(|v| v as f32);
+        for (dw, dh) in [
+            (29, 1),
+            (7, 2),
+            (13, 40),
+            (30, 41),
+            (5, 42),
+            (17, 97),
+            (1, 20),
+        ] {
+            let (cx, cy) = (contributions(sw, dw), contributions(sh, dh));
+            let mut whole = vec![0f32; dw * sh * 3];
+            for (row, o) in src.chunks(sw * 3).zip(whole.chunks_mut(dw * 3)) {
+                across::<3>(row, o, &cx, &lut);
+            }
+            let mut want = Vec::new();
+            for c in &cy {
+                let mut acc = vec![0f32; dw * 3];
+                for (row, &w) in whole.chunks(dw * 3).skip(c.start).zip(&c.weights) {
+                    add_row(&mut acc, row, w);
+                }
+                want.extend(acc.iter().map(|a| a.round().clamp(0.0, 255.0) as u8));
+            }
+            let got = resize_rgb(&src, sw as u32, sh as u32, dw as u32, dh as u32);
+            assert_eq!(got, want, "{dw}x{dh}");
+        }
+    }
+
+    #[test]
     fn linear_identity_is_exact() {
         let (w, h) = (37u32, 23u32);
         let src: Vec<u8> = (0..w * h * 3).map(|i| (i * 31 % 256) as u8).collect();
         assert_eq!(resize_rgb_linear(&src, w, h, w, h), src);
+        // The shortcut for equal sizes gives what the filter would.
+        let lut = std::array::from_fn(|v| srgb_to_linear(v as u8));
+        let size = (w as usize, h as usize);
+        let filtered = filter::<3>(&src, size, size, &lut, Some(ToSrgb::get()));
+        assert_eq!(filtered, src);
     }
 
     #[test]
@@ -425,6 +586,10 @@ mod tests {
         let (w, h) = (37u32, 23u32);
         let src: Vec<u8> = (0..w * h * 3).map(|i| (i * 31 % 256) as u8).collect();
         assert_eq!(resize_rgb(&src, w, h, w, h), src);
+        // The shortcut for equal sizes gives what the filter would.
+        let lut = std::array::from_fn(|v| v as f32);
+        let size = (w as usize, h as usize);
+        assert_eq!(filter::<3>(&src, size, size, &lut, None), src);
     }
 
     #[test]
