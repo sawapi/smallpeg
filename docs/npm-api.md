@@ -3,6 +3,26 @@
 The npm package `smallpeg`. TypeScript types are included, and every
 function's documentation shows up in editors.
 
+## Command line
+
+```sh
+npx smallpeg <in.jpg> -o <out.jpg> [options]
+```
+
+Without options this is [`optimize`](#optimizejpeg-options): the pixels and
+the metadata stay as they are, and a file that would not get smaller is
+copied.
+
+With any of these the image is encoded again. It is turned upright, and
+keeps its color profile but no other metadata (EXIF, GPS position):
+
+- `--quality <n>`: 1 to 100, default 80.
+- `--max-width <n>`, `--max-height <n>`: reduce to fit, keeping the aspect
+  ratio. Images are never enlarged.
+
+The output is written only once it is complete, so it can be the input
+file. The command exits with 1 and a message on standard error if it fails.
+
 ## Entry points
 
 | Import | For |

@@ -5,6 +5,9 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+- npm: a command. `npx smallpeg photo.jpg -o smaller.jpg` makes a JPEG
+  smaller without changing a pixel; `--quality`, `--max-width` and
+  `--max-height` encode it again.
 - `Encoder` makes documents and screenshots about 1.6% smaller at the
   same quality on average, and white pages with paper noise 4 to 5%, by
   matching the deringing to the contrast of each block. Photos come out
