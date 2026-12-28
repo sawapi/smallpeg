@@ -334,16 +334,37 @@ pub fn apply_orientation(
     let start = src(0, 0);
     let (sx, sy) = (src(1, 0) - start, src(0, 1) - start);
     let mut out = vec![0u8; pixels.len()];
-    let c = channels;
-    for (y, row) in out.chunks_exact_mut(ow * c).enumerate() {
-        let mut s = start + sy * y as isize;
-        for px in row.chunks_exact_mut(c) {
-            let i = s as usize * c;
-            px.copy_from_slice(&pixels[i..i + c]);
-            s += sx;
-        }
+    let steps = (start, sx, sy);
+    // With a constant number of channels a pixel is copied in one go.
+    match channels {
+        1 => pick(&mut out, pixels, ow, 1, steps),
+        3 => pick(&mut out, pixels, ow, 3, steps),
+        4 => pick(&mut out, pixels, ow, 4, steps),
+        c => pick(&mut out, pixels, ow, c, steps),
     }
     (out, ow as u32, oh as u32)
+}
+
+/// Fill `out`, rows of `ow` pixels of `c` bytes: pixel (x, y) is pixel
+/// `start + sx * x + sy * y` of `src`. Goes by small tiles, because a
+/// quarter turn reads down the columns of `src`, where every pixel is on
+/// a cache line of its own.
+#[inline(always)]
+fn pick(out: &mut [u8], src: &[u8], ow: usize, c: usize, (start, sx, sy): (isize, isize, isize)) {
+    const TILE: usize = 32;
+    for (b, band) in out.chunks_mut(ow * c * TILE).enumerate() {
+        for x0 in (0..ow).step_by(TILE) {
+            let x1 = (x0 + TILE).min(ow);
+            for (y, row) in band.chunks_exact_mut(ow * c).enumerate() {
+                let mut s = start + sy * (b * TILE + y) as isize + sx * x0 as isize;
+                for px in row[x0 * c..x1 * c].chunks_exact_mut(c) {
+                    let i = s as usize * c;
+                    px.copy_from_slice(&src[i..i + c]);
+                    s += sx;
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -470,6 +491,37 @@ mod tests {
         assert_eq!((tw, th), (1, 7));
         assert_eq!(apply_orientation(&t, tw, th, 4, 8).0, line);
         assert_eq!(apply_orientation(&rgb, w, h, 3, 0).0, rgb);
+    }
+
+    /// Sizes around the tiles the pixels are moved in, by the definition
+    /// of each orientation.
+    #[test]
+    fn apply_orientation_moves_every_pixel() {
+        for (w, h) in [(1, 70), (31, 33), (32, 64), (65, 32), (100, 1)] {
+            for c in 1..=5 {
+                let src: Vec<u8> = (0..w * h * c).map(|i| (i % 251) as u8).collect();
+                for o in 1..=8u8 {
+                    let (out, ow, oh) = apply_orientation(&src, w as u32, h as u32, c, o);
+                    let (ow, oh) = (ow as usize, oh as usize);
+                    assert_eq!((ow, oh), if o >= 5 { (h, w) } else { (w, h) });
+                    for (i, px) in out.chunks_exact(c).enumerate() {
+                        let (x, y) = (i % ow, i / ow);
+                        let (sx, sy) = match o {
+                            1 => (x, y),
+                            2 => (w - 1 - x, y),
+                            3 => (w - 1 - x, h - 1 - y),
+                            4 => (x, h - 1 - y),
+                            5 => (y, x),
+                            6 => (y, h - 1 - x),
+                            7 => (w - 1 - y, h - 1 - x),
+                            _ => (w - 1 - y, x),
+                        };
+                        let s = (sy * w + sx) * c;
+                        assert_eq!(px, &src[s..s + c], "{w}x{h} c={c} o={o} at {x},{y}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
