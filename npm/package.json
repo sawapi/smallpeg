@@ -64,8 +64,6 @@
     "jpg",
     "encoder",
     "compress",
-    "compressor",
-    "cli",
     "optimize",
     "image",
     "wasm",
