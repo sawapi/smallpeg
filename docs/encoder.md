@@ -42,7 +42,9 @@ does not see.
 JPEG compression makes the pixels around sharp edges overshoot (ringing),
 which shows as halos around text and line art. Where luma is at full
 white, smallpeg raises those pixels past 255 along the neighboring edge's
-slope before the transform. The block then needs fewer bits, and the extra
+slope before the transform, by up to about a third of the block's
+contrast: strong edges ring the most, and paper noise or pale lines need
+little. The block then needs fewer bits, and the extra
 brightness is clamped away by every decoder. In the project's
 measurements on rendered documents (Latin and Japanese text, tables,
 charts), this made files 17 to 19% smaller at the same SSIMULACRA2 score;
