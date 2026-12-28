@@ -10,47 +10,80 @@ pub(crate) fn exif_orientation(app1: &[u8]) -> Option<u8> {
     exif_orientation_at(app1).map(|(o, _, _)| o)
 }
 
-/// [`exif_orientation`] with where its value sits: the offset of the
-/// two-byte SHORT in `app1`, and whether the TIFF stream is little-endian.
-pub(crate) fn exif_orientation_at(app1: &[u8]) -> Option<(u8, usize, bool)> {
-    let t = app1.strip_prefix(b"Exif\0\0")?;
-    let le = match t.get(..4)? {
-        [b'I', b'I', 42, 0] => true,
-        [b'M', b'M', 0, 42] => false,
-        _ => return None,
-    };
-    let u16_at = |p: usize| -> Option<u16> {
-        let b = t.get(p..p.checked_add(2)?)?;
-        Some(if le {
-            u16::from_le_bytes([b[0], b[1]])
+/// The TIFF stream of an EXIF APP1 payload.
+struct Tiff<'a> {
+    t: &'a [u8],
+    le: bool,
+}
+
+impl<'a> Tiff<'a> {
+    fn new(app1: &'a [u8]) -> Option<Tiff<'a>> {
+        let t = app1.strip_prefix(b"Exif\0\0")?;
+        let le = match t.get(..4)? {
+            [b'I', b'I', 42, 0] => true,
+            [b'M', b'M', 0, 42] => false,
+            _ => return None,
+        };
+        Some(Tiff { t, le })
+    }
+
+    fn u16_at(&self, p: usize) -> Option<u16> {
+        let b = self.t.get(p..p.checked_add(2)?)?.try_into().ok()?;
+        Some(if self.le {
+            u16::from_le_bytes(b)
         } else {
-            u16::from_be_bytes([b[0], b[1]])
+            u16::from_be_bytes(b)
         })
-    };
-    let u32_at = |p: usize| -> Option<u32> {
-        let b = t.get(p..p.checked_add(4)?)?;
-        let b = [b[0], b[1], b[2], b[3]];
-        Some(if le {
+    }
+
+    fn u32_at(&self, p: usize) -> Option<u32> {
+        let b = self.t.get(p..p.checked_add(4)?)?.try_into().ok()?;
+        Some(if self.le {
             u32::from_le_bytes(b)
         } else {
             u32::from_be_bytes(b)
         })
-    };
-    // IFD0: entry count, then 12-byte entries (tag, type, count, value).
-    let ifd = u32_at(4)? as usize;
-    let n = u16_at(ifd)? as usize;
+    }
+
+    /// Where IFD0 starts and how many entries it has: the count, then 12
+    /// bytes each (tag, type, count, value), then the next IFD's offset.
+    fn ifd0(&self) -> Option<(usize, usize)> {
+        let ifd = self.u32_at(4)? as usize;
+        Some((ifd, self.u16_at(ifd)? as usize))
+    }
+}
+
+/// [`exif_orientation`] with where its value sits: the offset of the
+/// two-byte SHORT in `app1`, and whether the TIFF stream is little-endian.
+pub(crate) fn exif_orientation_at(app1: &[u8]) -> Option<(u8, usize, bool)> {
+    let t = Tiff::new(app1)?;
+    let (ifd, n) = t.ifd0()?;
     for i in 0..n {
         let e = ifd.checked_add(2 + 12 * i)?;
-        if u16_at(e)? == 0x0112 {
+        if t.u16_at(e)? == 0x0112 {
             // SHORT, count 1: the value sits in the first two value bytes.
-            if u16_at(e + 2)? != 3 || u32_at(e + 4)? != 1 {
+            if t.u16_at(e + 2)? != 3 || t.u32_at(e + 4)? != 1 {
                 return None;
             }
-            let v = u16_at(e + 8)?;
-            return (1..=8).contains(&v).then_some((v as u8, 6 + e + 8, le));
+            let v = t.u16_at(e + 8)?;
+            return (1..=8).contains(&v).then_some((v as u8, 6 + e + 8, t.le));
         }
     }
     None
+}
+
+/// Unlink the thumbnail from an EXIF APP1 payload: it is described by the
+/// IFD after IFD0, so IFD0 becomes the last one. The bytes stay, unused,
+/// as other offsets in the segment may count on their places.
+pub(crate) fn unlink_exif_thumbnail(app1: &mut [u8]) {
+    let next = Tiff::new(app1).and_then(|t| {
+        let (ifd, n) = t.ifd0()?;
+        let next = ifd.checked_add(2 + 12 * n)?;
+        t.u32_at(next).map(|_| 6 + next)
+    });
+    if let Some(at) = next {
+        app1[at..at + 4].fill(0);
+    }
 }
 
 /// An APP2 payload's part of an ICC profile: its number, the number of

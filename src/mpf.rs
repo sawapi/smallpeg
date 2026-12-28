@@ -12,6 +12,11 @@ use core::ops::Range;
 /// TIFF header. Offsets in the index count from that header.
 const TIFF_AT: usize = 8;
 
+/// Whether a segment, marker included, is an MPF index.
+pub(crate) fn is_index(seg: &[u8]) -> bool {
+    seg.starts_with(&[0xFF, 0xE2]) && seg[4..].starts_with(b"MPF\0")
+}
+
 /// Append to `out`, a re-coded `data`, what followed the end-of-image
 /// marker in `data` (from `end` on), and correct the MPF indexes in `out`
 /// for the main image's new length. `meta` lists the APPn/COM segments of
@@ -24,15 +29,12 @@ pub(crate) fn append_tail(
     out: &mut Vec<u8>,
 ) {
     let new_end = out.len();
-    let is_index = |d: &[u8], r: &Range<usize>| {
-        d[r.clone()].starts_with(&[0xFF, 0xE2]) && d[r.start + 4..r.end].starts_with(b"MPF\0")
-    };
     let old = meta
         .iter()
-        .filter(|r| r.start < scan_at && is_index(data, r));
+        .filter(|r| r.start < scan_at && is_index(&data[(*r).clone()]));
     let new: Vec<Range<usize>> = header_segments(out)
         .into_iter()
-        .filter(|r| is_index(out, r))
+        .filter(|r| is_index(&out[r.clone()]))
         .collect();
     for (o, n) in old.zip(new) {
         let ends = (end, new_end);
@@ -222,6 +224,26 @@ mod tests {
                     assert_eq!(jpeg_info(main), jpeg_info(&j));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn turning_drops_the_index_with_what_it_points_at() {
+        for le in [false, true] {
+            let j = two_images(le, 2, &photo(40503));
+            // The orientation comes after the index, ahead of the rest.
+            let tiff = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+            let mut b = j[..2].to_vec();
+            b.extend([0xFF, 0xE1, 0, 2 + 6 + tiff.len() as u8]);
+            b.extend(b"Exif\0\0");
+            b.extend(tiff);
+            b.extend(&j[2..]);
+            let up = upright_jpeg(&b).unwrap();
+            assert!(!up.windows(4).any(|w| w == b"MPF\0"));
+            assert!(up.ends_with(&[0xFF, 0xD9]) && !up.ends_with(b"trailer"));
+            let (was, is) = (jpeg_info(&b).unwrap(), jpeg_info(&up).unwrap());
+            assert_eq!((was.orientation, is.orientation), (6, 1));
+            assert!(is.width != was.width);
         }
     }
 

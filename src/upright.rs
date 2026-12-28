@@ -31,12 +31,15 @@ use crate::quant::ZIGZAG;
 ///
 /// Turning drops anything after the end of the image, such as the HDR
 /// gain map or video some phones append: it would no longer match. Keep
-/// the original if you need it.
+/// the original if you need it. The index of such images (MPF) goes with
+/// them, and so does the EXIF thumbnail, which would show the image as it
+/// was before; viewers make their own from the image.
 ///
 /// Returns `None` where [`optimize_jpeg`](crate::optimize_jpeg) does, and
-/// when trimming would leave nothing. Every EXIF orientation tag in the
-/// output is 1; apart from that, a file with orientation 1 (or none)
-/// comes out as [`optimize_jpeg`](crate::optimize_jpeg) would write it.
+/// when trimming would leave nothing. The orientation in every EXIF
+/// segment of the output is 1; apart from that, a file with orientation 1
+/// (or none) comes out as [`optimize_jpeg`](crate::optimize_jpeg) would
+/// write it. An orientation repeated in XMP is left as it is.
 ///
 /// ```
 /// # let jpeg = smallpeg::Encoder::new(80).encode_rgb(&[128; 32 * 16 * 3], 32, 16);
@@ -76,6 +79,7 @@ pub fn upright_jpeg_with(data: &[u8], limits: &Limits) -> Option<Vec<u8>> {
 
     // Every orientation tag copied out becomes 1, wherever it is: the
     // output is upright, and readers differ on which tags they honor.
+    let turn = (t, fx, fy) != (false, false, false);
     let placed = Placed::new(
         data,
         &p,
@@ -86,6 +90,11 @@ pub fn upright_jpeg_with(data: &[u8], limits: &Limits) -> Option<Vec<u8>> {
                 let one: [u8; 2] = if le { [1, 0] } else { [0, 1] };
                 seg[4 + pos..4 + pos + 2].copy_from_slice(&one);
             }
+            if turn && seg[1] == 0xE1 {
+                crate::meta::unlink_exif_thumbnail(&mut seg[4..]);
+            }
+            // The index of images that turning leaves out.
+            !(turn && crate::mpf::is_index(seg))
         },
         |seg, out| {
             if t {
@@ -96,7 +105,7 @@ pub fn upright_jpeg_with(data: &[u8], limits: &Limits) -> Option<Vec<u8>> {
         },
     );
 
-    if (t, fx, fy) == (false, false, false) {
+    if !turn {
         let (meta, scan_at, end) = (p.meta.clone(), p.scan_at, p.end);
         let mut out = encode_parsed(placed, p, true);
         append_tail(data, &meta, scan_at, end, &mut out);
@@ -297,6 +306,58 @@ mod tests {
             .unwrap();
         out.push((buf, 16, 8));
         out
+    }
+
+    #[test]
+    fn a_turned_image_has_no_old_thumbnail() {
+        for le in [true, false] {
+            let s = |v: u16| if le { v.to_le_bytes() } else { v.to_be_bytes() };
+            let l = |v: u32| if le { v.to_le_bytes() } else { v.to_be_bytes() };
+            let exif = |o: u16| {
+                // IFD0 with the orientation at 8, IFD1 with the thumbnail's
+                // place and length at 26, the thumbnail at 56.
+                let mut t = if le { *b"II*\0" } else { *b"MM\0*" }.to_vec();
+                t.extend(l(8));
+                t.extend(s(1));
+                t.extend([s(0x0112), s(3)].concat());
+                t.extend(l(1));
+                t.extend([s(o), s(0)].concat());
+                t.extend(l(26));
+                t.extend(s(2));
+                for (tag, v) in [(0x0201, 56), (0x0202, 9)] {
+                    t.extend([s(tag), s(4)].concat());
+                    t.extend([l(1), l(v)].concat());
+                }
+                t.extend(l(0));
+                assert_eq!(t.len(), 56);
+                t.extend(b"THUMBNAIL");
+                t
+            };
+            for o in 1..=8 {
+                let j = Encoder::new(80)
+                    .exif(&exif(o))
+                    .encode_rgb(&rgb(48, 32), 48, 32);
+                let up = upright_jpeg(&j).unwrap();
+                let mut want = exif(1);
+                if o != 1 {
+                    want[22..26].fill(0); // no next IFD
+                }
+                let at = up.windows(6).position(|w| w == b"Exif\0\0").unwrap() + 6;
+                assert_eq!(up[at..at + want.len()], want[..], "o={o} le={le}");
+            }
+        }
+        // Cut short or pointing nowhere: left alone, never a panic.
+        let full = [b"Exif\0\0".to_vec(), tiff(6)].concat();
+        for n in 0..full.len() {
+            let mut cut = full[..n].to_vec();
+            crate::meta::unlink_exif_thumbnail(&mut cut);
+            assert_eq!(cut, full[..n]);
+        }
+        let mut far = full.clone();
+        far[10..14].fill(0xFF);
+        let was = far.clone();
+        crate::meta::unlink_exif_thumbnail(&mut far);
+        assert_eq!(far, was);
     }
 
     #[test]

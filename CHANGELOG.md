@@ -20,6 +20,12 @@ entries before it record development that preceded publication.
   are the same.
 - JPEG XL: JPEGs whose component ids are not 1, 2, 3 or 0, 1, 2 are
   converted, where they were refused for no reason.
+- `upright_jpeg` no longer leaves a sideways EXIF thumbnail in an image it
+  turned: the thumbnail is unlinked, and viewers make their own. The index
+  (MPF) of the appended images it drops goes too.
+- `optimize_jpeg_baseline` and the other lossless functions write a file
+  with 16-bit quantization tables as extended sequential (SOF1), not as
+  baseline, which does not allow them. Only that marker changes.
 - npm: `resize` weights the color of RGBA pixels by their alpha. A canvas
   holds black under transparent pixels, and that black used to darken the
   edges of a logo or icon made smaller. Pixels without transparency come

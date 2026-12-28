@@ -83,7 +83,9 @@ result removes both.
 
 - `baseline`: write baseline sequential output instead of progressive,
   for targets that do not accept progressive JPEGs (PDF embedding, for
-  example). Default false.
+  example). Default false. A file with 16-bit quantization tables, which
+  some encoders write at very low quality, is marked extended sequential
+  instead, as baseline has none.
 
 ## `upright(jpeg)`
 
@@ -100,8 +102,9 @@ in most files); otherwise the last partial row or column (up to 15 pixels
 in most files) is cut off. `info` on the result gives the final size.
 
 Turning drops anything after the end of the image, such as the HDR gain
-map or video some phones append, since it would no longer match. Keep the
-original if you need it.
+map or video some phones append, since it would no longer match, and the
+EXIF thumbnail, which shows the image as it was. Keep the original if you
+need them.
 
 ## `stripMetadata(jpeg)`
 
