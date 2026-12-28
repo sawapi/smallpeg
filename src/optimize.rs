@@ -39,14 +39,13 @@ const MAX_TOTAL_BLOCKS: usize = 1 << 23;
 ///
 /// Returns the re-encoded file, or `None` for anything that cannot be
 /// safely round-tripped: arithmetic-coded or hierarchical files, 12-bit
-/// precision, component ids other than 1..=N (or 0, 1, 2), files whose
-/// restart cadence contradicts their DRI header (some encoders emit these
-/// in progressive mode; standard decoders flag them as corrupt data and
-/// resynchronize), progressive files that stop before the last scans
-/// (decoders may smooth those), files with more than 10 blocks per MCU
-/// over all components, or malformed input. The result is not guaranteed
-/// to be smaller than the input — callers should keep whichever is
-/// smaller.
+/// precision, files whose restart cadence contradicts their DRI header
+/// (some encoders emit these in progressive mode; standard decoders flag
+/// them as corrupt data and resynchronize), progressive files that stop
+/// before the last scans (decoders may smooth those), files with more
+/// than 10 blocks per MCU over all components, or malformed input. The
+/// result is not guaranteed to be smaller than the input — callers should
+/// keep whichever is smaller.
 pub fn optimize_jpeg(data: &[u8]) -> Option<Vec<u8>> {
     optimize_jpeg_with(data, &Limits::default())
 }
@@ -590,11 +589,8 @@ struct ScanComp {
 }
 
 /// Parse a JPEG and entropy-decode every scan into quantized coefficients.
-///
-/// `any_ids`: accept any set of distinct component ids. The lossless path
-/// takes the usual sets only; the pixel decoder can take any.
-pub(crate) fn parse_and_decode(data: &[u8], any_ids: bool, limits: &Limits) -> Option<Parsed> {
-    parse(data, any_ids, limits, None)
+pub(crate) fn parse_and_decode(data: &[u8], limits: &Limits) -> Option<Parsed> {
+    parse(data, limits, None)
 }
 
 /// Parse a JPEG for the pixel decoder, leaving its scans to be decoded:
@@ -604,14 +600,13 @@ pub(crate) fn parse_and_decode(data: &[u8], any_ids: bool, limits: &Limits) -> O
 /// and [`in_range`].
 pub(crate) fn parse_scans<'a>(data: &'a [u8], limits: &Limits) -> Option<(Parsed, Vec<Scan<'a>>)> {
     let mut scans = Vec::new();
-    let p = parse(data, true, limits, Some(&mut scans))?;
+    let p = parse(data, limits, Some(&mut scans))?;
     Some((p, scans))
 }
 
 /// The two above: with `later`, scans go there instead of being decoded.
 fn parse<'a>(
     data: &'a [u8],
-    any_ids: bool,
     limits: &Limits,
     mut later: Option<&mut Vec<Scan<'a>>>,
 ) -> Option<Parsed> {
@@ -758,8 +753,7 @@ fn parse<'a>(
                     // Component ids sometimes encode the color space (e.g.
                     // 'R','G','B' signals RGB to mainstream decoders), and
                     // some decoders tell even 0, 1, 2 from 1, 2, 3 there, so
-                    // they are written back as they are. Accepted are 1..=N,
-                    // 0..N-1 for three components, and any single id.
+                    // they are written back as they are.
                     ids.push(id);
                     // A single-component frame is always coded
                     // non-interleaved, where sampling factors carry no
@@ -772,10 +766,8 @@ fn parse<'a>(
                     vmax = vmax.max(v);
                     raw.push((h, v, tq));
                 }
-                let one_based = ids.iter().enumerate().all(|(i, &id)| id == i as u8 + 1);
-                let zero_based = n == 3 && ids.iter().enumerate().all(|(i, &id)| id == i as u8);
-                let distinct = (1..n).all(|i| !ids[..i].contains(&ids[i]));
-                if !(one_based || zero_based || n == 1 || (any_ids && distinct)) {
+                // Scans name their components by id.
+                if (1..n).any(|i| ids[..i].contains(&ids[i])) {
                     return None;
                 }
                 comp_ids = ids;
@@ -1362,7 +1354,7 @@ fn refine(c: i16, p1: i16) -> Option<i16> {
 /// [`parse_and_decode`] for re-encoding: `None` also for files whose
 /// coefficients could be kept but whose image could not.
 pub(crate) fn parse_to_recode(data: &[u8], limits: &Limits) -> Option<Parsed> {
-    let p = parse_and_decode(data, false, limits)?;
+    let p = parse_and_decode(data, limits)?;
     // Our scans interleave all components, which T.81 B.2.3 allows for at
     // most 10 blocks per MCU. A file that codes each component in a scan
     // of its own may have more; interleaved, decoders would refuse it.
@@ -1626,7 +1618,7 @@ mod tests {
             let e = Encoder::new(80).progressive(progressive);
             let color = e.encode_rgb(&rgb, 64, 48);
             let gray = e.encode_gray(&rgb[..64 * 48], 64, 48);
-            for (src, by) in [(&color, 0u8), (&color, 1), (&gray, 1), (&gray, 7)] {
+            for (src, by) in [(&color, 0u8), (&color, 1), (&color, b'R'), (&gray, 7)] {
                 // Renumber: the ids become by, by + 1, ...
                 let mut j = src.clone();
                 let sof = markers(&j, 0xC0).pop();
@@ -1785,7 +1777,7 @@ mod tests {
         let j = Encoder::new(85)
             .sampling(Sampling::S420)
             .encode_rgb(&test_rgb(w, h), w, h);
-        let p = parse_and_decode(&j, false, &Limits::default()).unwrap();
+        let p = parse_and_decode(&j, &Limits::default()).unwrap();
         let len = |at: usize| u16::from_be_bytes([j[at + 2], j[at + 3]]) as usize;
         let mut sos = 2;
         while j[sos + 1] != 0xDA {

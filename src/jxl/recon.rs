@@ -276,7 +276,7 @@ mod tests {
     }
 
     fn parsed(d: &[u8]) -> Parsed {
-        parse_and_decode(d, false, &Limits::default()).unwrap()
+        parse_and_decode(d, &Limits::default()).unwrap()
     }
 
     fn boxed(d: &[u8]) -> Option<Vec<u8>> {

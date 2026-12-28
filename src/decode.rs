@@ -645,7 +645,7 @@ mod tests {
 
     /// Decoded from planes that hold the whole component, not a few rows.
     fn from_whole_planes(jpeg: &[u8]) -> Option<Vec<u8>> {
-        let p = parse_and_decode(jpeg, true, &Limits::default())?;
+        let p = parse_and_decode(jpeg, &Limits::default())?;
         let (w, h) = (p.width as usize, p.height as usize);
         let mut planes = Vec::new();
         for c in &p.comps {

@@ -5,6 +5,10 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+- `optimize_jpeg`, `optimize_jpeg_baseline` and `upright_jpeg` take JPEGs
+  with any component ids, such as the letters R, G, B of files coded in
+  RGB. They were refused, because the ids used to be rewritten.
+
 ## 0.19.0
 
 Resizing, decoding and the JPEG XL conversion are faster, and resizing
