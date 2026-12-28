@@ -1,7 +1,7 @@
 //! Assembling a complete JPEG from quantized components: trellis
 //! passes, then the baseline and progressive candidates.
 
-use crate::component::Component;
+use crate::component::{Component, flatten_padding};
 use crate::huffman::{BitWriter, HuffTable, build_huff_table, emit_dht};
 use crate::progressive::encode_progressive_scans;
 use crate::quant::ZIGZAG;
@@ -299,6 +299,8 @@ pub(crate) fn encode_document(
             }
         }
     }
+
+    flatten_padding(&mut comps, order);
 
     // The trellis outcome is final; the pre-rounding coefficients are no
     // longer needed, so free them before the entropy stages run.
