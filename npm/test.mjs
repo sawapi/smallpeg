@@ -50,6 +50,20 @@ function run(lib, name) {
   const clamped = new Uint8ClampedArray(rgba.buffer);
   assert.deepEqual(lib.encode({ data: clamped, width, height }), lib.encode({ data: rgba, width, height }));
 
+  // RGBA is flattened onto white, and the caller's pixels stay as they are.
+  const clear = rgba.map((v, i) => (i % 4 === 3 ? (i * 5) % 256 : v));
+  const before = clear.slice();
+  const flat = new Uint8Array(width * height * 3).map((_, i) => {
+    const p = Math.floor(i / 3) * 4;
+    const alpha = clear[p + 3];
+    return Math.floor((clear[p + (i % 3)] * alpha + 255 * (255 - alpha) + 127) / 255);
+  });
+  assert.deepEqual(
+    lib.encode({ data: clear, width, height }),
+    lib.encode({ data: flat, width, height, channels: 3 }),
+  );
+  assert.deepEqual(clear, before);
+
   // Defaults and full color.
   const rgb = { data: gradient(width, height, 3), width, height };
   const a = lib.encode(rgb);

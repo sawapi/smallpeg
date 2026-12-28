@@ -25,6 +25,8 @@ entries before it record development that preceded publication.
   edges of a logo or icon made smaller. Pixels without transparency come
   out as before. Four channels that are not RGBA are no longer filtered
   independently, unless the fourth is 255 throughout.
+- npm: `encode` takes a fifth less memory for RGBA pixels, and the
+  WebAssembly modules are smaller, without the names of their functions.
 
 ## 0.18.1
 

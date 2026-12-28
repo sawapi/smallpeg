@@ -104,7 +104,7 @@ fn check_channels(channels: u32) -> Result<(), JsError> {
 #[wasm_bindgen]
 #[allow(clippy::too_many_arguments)]
 pub fn encode(
-    pixels: &[u8],
+    mut pixels: Vec<u8>,
     width: u32,
     height: u32,
     channels: u32,
@@ -129,17 +129,20 @@ pub fn encode(
         enc = enc.icc_profile(&icc);
     }
     Ok(match channels {
-        1 => enc.encode_gray(pixels, width, height),
-        3 => enc.encode_rgb(pixels, width, height),
+        1 => enc.encode_gray(&pixels, width, height),
+        3 => enc.encode_rgb(&pixels, width, height),
         _ => {
-            let mut rgb = Vec::with_capacity(pixels.len() / 4 * 3);
-            for p in pixels.as_chunks::<4>().0 {
-                let a = p[3] as u32;
-                for &c in &p[..3] {
-                    rgb.push(((c as u32 * a + 255 * (255 - a) + 127) / 255) as u8);
-                }
+            // In place, to not hold the pixels twice: RGB is written over
+            // RGBA already read, and what is left over given back.
+            let n = pixels.len() / 4;
+            for i in 0..n {
+                let [r, g, b, a] = [0, 1, 2, 3].map(|k| pixels[i * 4 + k] as u32);
+                let flat = [r, g, b].map(|c| ((c * a + 255 * (255 - a) + 127) / 255) as u8);
+                pixels[i * 3..i * 3 + 3].copy_from_slice(&flat);
             }
-            enc.encode_rgb(&rgb, width, height)
+            pixels.truncate(n * 3);
+            pixels.shrink_to_fit();
+            enc.encode_rgb(&pixels, width, height)
         }
     })
 }
