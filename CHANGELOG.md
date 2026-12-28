@@ -5,6 +5,10 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+- `Encoder` makes documents and screenshots about 1.6% smaller at the
+  same quality on average, and white pages with paper noise 4 to 5%, by
+  matching the deringing to the contrast of each block. Photos come out
+  the same.
 - Baseline files are a little smaller when a side is not a multiple of 16
   pixels, from `Encoder` and from `optimize_jpeg_baseline`: the blocks
   that only fill up the last row and column are coded as cheaply as they
