@@ -74,12 +74,16 @@ pub(crate) fn exif_orientation_at(app1: &[u8]) -> Option<(u8, usize, bool)> {
 
 /// Unlink the thumbnail from an EXIF APP1 payload: it is described by the
 /// IFD after IFD0, so IFD0 becomes the last one. The bytes stay, unused,
-/// as other offsets in the segment may count on their places.
+/// as other offsets in the segment may count on their places. A link that
+/// leads to no IFD is left alone: some files have none, and a value there.
 pub(crate) fn unlink_exif_thumbnail(app1: &mut [u8]) {
     let next = Tiff::new(app1).and_then(|t| {
         let (ifd, n) = t.ifd0()?;
         let next = ifd.checked_add(2 + 12 * n)?;
-        t.u32_at(next).map(|_| 6 + next)
+        let link = t.u32_at(next)? as usize;
+        let entries = t.u16_at(link)? as usize;
+        let last = link.checked_add(2 + 12 * entries)?.checked_sub(2)?;
+        (link >= 8 && entries > 0 && t.u16_at(last).is_some()).then_some(6 + next)
     });
     if let Some(at) = next {
         app1[at..at + 4].fill(0);
@@ -385,7 +389,7 @@ pub fn apply_orientation(
 #[inline(always)]
 fn pick(out: &mut [u8], src: &[u8], ow: usize, c: usize, (start, sx, sy): (isize, isize, isize)) {
     const TILE: usize = 32;
-    for (b, band) in out.chunks_mut(ow * c * TILE).enumerate() {
+    for (b, band) in out.chunks_mut((ow * c).saturating_mul(TILE)).enumerate() {
         for x0 in (0..ow).step_by(TILE) {
             let x1 = (x0 + TILE).min(ow);
             for (y, row) in band.chunks_exact_mut(ow * c).enumerate() {

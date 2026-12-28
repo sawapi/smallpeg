@@ -39,7 +39,7 @@ const MAX_TOTAL_BLOCKS: usize = 1 << 23;
 ///
 /// Returns the re-encoded file, or `None` for anything that cannot be
 /// safely round-tripped: arithmetic-coded or hierarchical files, 12-bit
-/// precision, component ids other than 1..=N / 0..N-1, files whose
+/// precision, component ids other than 1..=N (or 0, 1, 2), files whose
 /// restart cadence contradicts their DRI header (some encoders emit these
 /// in progressive mode; standard decoders flag them as corrupt data and
 /// resynchronize), progressive files that stop before the last scans
@@ -90,7 +90,7 @@ pub fn optimize_jpeg_baseline_with(data: &[u8], limits: &Limits) -> Option<Vec<u
 /// bytes can declare a frame of hundreds of millions of pixels, and
 /// decoding it to pixels costs little more than the output: 3 bytes per pixel for color and 4 for CMYK, 0.3 GB and
 /// 0.4 GB for a 100-megapixel frame. (On top come the few rows being
-/// worked on, and up to about 11 KB per scan, which counts only with
+/// worked on, and up to about 28 KB per scan, which counts only with
 /// `max_scans` raised far.) Re-coding ([`optimize_jpeg_with`],
 /// [`upright_jpeg_with`](crate::upright_jpeg_with)) also depends on the
 /// content and can take more: about 22 bytes per pixel for color and 29
@@ -120,7 +120,7 @@ pub struct Limits {
     /// most 14 scans, so decoding a frame costs at most a few times what
     /// its pixel count suggests (as memory does, time follows the frame
     /// size; `max_pixels` bounds both). Decoding to pixels also keeps up to
-    /// about 11 KB for each scan until it is done, so a limit in the
+    /// about 28 KB for each scan until it is done, so a limit in the
     /// thousands lets a file of many small scans take many times its own
     /// size. Default 128; real files use about 10 at most.
     pub max_scans: u32,
