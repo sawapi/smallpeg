@@ -137,6 +137,19 @@ function run(lib, name) {
   assert.deepEqual([turned.width, turned.height, turned.channels], [height, width, 3]);
   assert.ok(lib.encode(lib.resize(lib.decode(a), 32, 24)).length > 0, `${name}: decode → resize → encode`);
 
+  // An opaque square keeps its exact color up to its edges, where the filter
+  // takes alpha past 255.
+  const square = new Uint8Array(100 * 100 * 4);
+  for (let y = 30; y < 70; y++) {
+    for (let x = 30; x < 70; x++) square.set([100, 150, 60, 255], (y * 100 + x) * 4);
+  }
+  for (const size of [25, 50, 150, 200]) {
+    const { data } = lib.resize({ data: square, width: 100, height: 100 }, size, size);
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3]) assert.deepEqual([...data.subarray(i, i + 3)], [100, 150, 60], `${name}: square at ${size}`);
+    }
+  }
+
   // RGBA is resized by alpha: white lines on transparent black, as a
   // canvas gives them, stay white, enlarged or reduced.
   const lines = new Uint8Array(40 * 40 * 4);
