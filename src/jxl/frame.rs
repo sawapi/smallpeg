@@ -890,7 +890,7 @@ mod tests {
             .map(|i| (i % 150 + i / 150 * 2) as u8)
             .collect();
         let jpeg = crate::Encoder::new(90).encode_gray(&gray, 150, 91);
-        let p = parse_and_decode(&jpeg, false, &Limits::default()).unwrap();
+        let p = parse_and_decode(&jpeg, &Limits::default()).unwrap();
         let c = &p.comps[0];
         assert_eq!((c.aw, c.ah), (19, 12));
         let real = |x: usize, y: usize| c.blocks[y * c.bw + x];

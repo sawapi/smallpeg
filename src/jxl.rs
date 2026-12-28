@@ -137,9 +137,7 @@ impl JxlOptions {
 
 /// [`jpeg_to_jxl`] with options. Experimental in the same way.
 pub fn jpeg_to_jxl_with(data: &[u8], options: &JxlOptions) -> Option<JxlOutput> {
-    // Any component ids: nothing writes them anew here, and the
-    // reconstruction data holds them as they are.
-    let p = parse_and_decode(data, true, &options.limits)?;
+    let p = parse_and_decode(data, &options.limits)?;
     let mut f = Frame::new(&p, (1, 1))?;
     let meta = Meta::read(data, &p);
     let mut jbrd = (options.reconstruction)
@@ -491,7 +489,7 @@ mod tests {
             let gray = e.encode_gray(&[100; 16 * 16], 16, 16);
             let color = e.encode_rgb(&[100; 16 * 16 * 3], 16, 16);
             for (jpeg, kept) in [(gray, space == b"GRAY"), (color, space == b"RGB ")] {
-                let p = parse_and_decode(&jpeg, false, &Limits::default()).unwrap();
+                let p = parse_and_decode(&jpeg, &Limits::default()).unwrap();
                 assert_eq!(Meta::read(&jpeg, &p).icc, kept.then(|| icc.clone()));
                 let out = jpeg_to_jxl(&jpeg).unwrap();
                 assert!(out.reconstruction, "the JPEG has it either way");
@@ -609,7 +607,7 @@ mod tests {
         seg.extend_from_slice(b"Exif\0\0");
         seg.extend_from_slice(&empty);
         jpeg.splice(at..at, seg);
-        let p = parse_and_decode(&jpeg, false, &Limits::default()).unwrap();
+        let p = parse_and_decode(&jpeg, &Limits::default()).unwrap();
         let meta = Meta::read(&jpeg, &p);
         assert_eq!(meta.orientation, 6);
         assert_eq!(meta.exif.as_deref(), Some(&six[..]));
