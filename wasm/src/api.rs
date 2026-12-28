@@ -216,30 +216,6 @@ pub fn apply_orientation(
 /// Largest resize result, and new width by old height, as for decoding.
 const MAX_RESIZE_PIXELS: u64 = 100_000_000;
 
-/// Multiply color by alpha, in place.
-fn premultiply(rgba: &mut [u8]) {
-    for p in rgba.as_chunks_mut::<4>().0 {
-        let a = p[3] as u32;
-        for c in &mut p[..3] {
-            *c = ((*c as u32 * a + 127) / 255) as u8;
-        }
-    }
-}
-
-/// Undo [`premultiply`]. The filter can take color past alpha, hence `min`.
-fn unpremultiply(rgba: &mut [u8]) {
-    for p in rgba.as_chunks_mut::<4>().0 {
-        let a = p[3] as u32;
-        for c in &mut p[..3] {
-            // Nothing shows where alpha is 0; a canvas has 0 there too.
-            *c = (*c as u32 * 255 + a / 2)
-                .checked_div(a)
-                .unwrap_or(0)
-                .min(255) as u8;
-        }
-    }
-}
-
 /// Lanczos3 resize; `linear` filters gray or RGB in linear light. 4
 /// channels are RGBA, as for `encode`: color counts by its alpha, or the
 /// black a canvas holds under transparent pixels would darken the edges
@@ -247,7 +223,7 @@ fn unpremultiply(rgba: &mut [u8]) {
 #[wasm_bindgen]
 #[allow(clippy::too_many_arguments)]
 pub fn resize(
-    mut pixels: Vec<u8>,
+    pixels: &[u8],
     width: u32,
     height: u32,
     channels: u32,
@@ -282,23 +258,11 @@ pub fn resize(
     }
     let (w, h, nw, nh) = (width, height, new_width, new_height);
     Ok(match (channels, linear) {
-        (1, false) => smallpeg::resize_gray(&pixels, w, h, nw, nh),
-        (1, true) => smallpeg::resize_gray_linear(&pixels, w, h, nw, nh),
-        (3, false) => smallpeg::resize_rgb(&pixels, w, h, nw, nh),
-        (3, true) => smallpeg::resize_rgb_linear(&pixels, w, h, nw, nh),
-        (_, false) => {
-            // Without transparency the four channels are filtered as they
-            // are, and an unchanged size gives back the same bytes.
-            let blend = (w, h) != (nw, nh) && pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 255);
-            if blend {
-                premultiply(&mut pixels);
-            }
-            let mut out = smallpeg::resize_cmyk(&pixels, w, h, nw, nh);
-            if blend {
-                unpremultiply(&mut out);
-            }
-            out
-        }
+        (1, false) => smallpeg::resize_gray(pixels, w, h, nw, nh),
+        (1, true) => smallpeg::resize_gray_linear(pixels, w, h, nw, nh),
+        (3, false) => smallpeg::resize_rgb(pixels, w, h, nw, nh),
+        (3, true) => smallpeg::resize_rgb_linear(pixels, w, h, nw, nh),
+        (_, false) => smallpeg::resize_rgba(pixels, w, h, nw, nh),
         (_, true) => {
             return Err(JsError::new(
                 "smallpeg: linear resizing takes 1 or 3 channels",

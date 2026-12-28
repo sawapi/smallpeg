@@ -150,7 +150,7 @@ pub use optimize::{
 };
 pub use resize::{
     CropRect, crop, fit_within, resize_cmyk, resize_gray, resize_gray_linear, resize_rgb,
-    resize_rgb_linear,
+    resize_rgb_linear, resize_rgba,
 };
 pub use upright::{upright_jpeg, upright_jpeg_with};
 

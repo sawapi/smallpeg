@@ -407,7 +407,7 @@ export function makeApi(glue: Bindings, ensureReady: () => void = () => {}): Api
     if (w * h > MAX_PIXELS) {
       throw new RangeError(`smallpeg: ${w}x${h} is over the ${MAX_PIXELS / 1e6} megapixel limit for resize`);
     }
-    // The first pass makes a new-width by old-height image.
+    // The filter may have to hold a new-width by old-height image.
     if (w * args[2] > MAX_PIXELS) {
       throw new RangeError(
         `smallpeg: resizing to ${w}x${h} from a height of ${args[2]} needs ${w}x${args[2]} pixels of working space, over the ${MAX_PIXELS / 1e6} megapixel limit`,

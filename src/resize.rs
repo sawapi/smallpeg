@@ -135,6 +135,23 @@ fn across<const N: usize>(row: &[u8], out: &mut [f32], cx: &[Contrib], lut: &[f3
     }
 }
 
+/// [`across`] for RGBA, with color times alpha in the first three.
+#[inline(never)]
+fn across_rgba(row: &[u8], out: &mut [f32], cx: &[Contrib]) {
+    let row = row.as_chunks::<4>().0;
+    for (o, c) in out.as_chunks_mut::<4>().0.iter_mut().zip(cx) {
+        let mut acc = [0f32; 4];
+        for (&[r, g, b, a], &w) in row[c.start..].iter().zip(&c.weights) {
+            let wa = w * a as f32;
+            acc[0] += wa * r as f32;
+            acc[1] += wa * g as f32;
+            acc[2] += wa * b as f32;
+            acc[3] += wa;
+        }
+        *o = acc;
+    }
+}
+
 /// Add `w` times a filtered row to the output row being made.
 #[inline(never)]
 fn add_row(acc: &mut [f32], row: &[f32], w: f32) {
@@ -160,6 +177,25 @@ fn to_codes(acc: &[f32], out: &mut [u8], srgb: Option<&ToSrgb>) {
     }
 }
 
+/// [`to_codes`] for the rows of [`across_rgba`]. Color is divided by alpha
+/// before either is clamped: next to an edge the filter takes both past
+/// their range by the same factor.
+#[inline(never)]
+fn to_rgba(acc: &[f32], out: &mut [u8]) {
+    let acc = acc.as_chunks::<4>().0;
+    for (o, &[r, g, b, a]) in out.as_chunks_mut::<4>().0.iter_mut().zip(acc) {
+        let alpha = a.round().clamp(0.0, 255.0) as u8;
+        // Nothing shows where alpha is 0; a canvas has 0 there too.
+        *o = match alpha {
+            0 => [0; 4],
+            _ => {
+                let [r, g, b] = [r, g, b].map(|c| (c / a).round().clamp(0.0, 255.0) as u8);
+                [r, g, b, alpha]
+            }
+        };
+    }
+}
+
 fn resize_plane<const N: usize>(
     src: &[u8],
     sw: usize,
@@ -182,15 +218,31 @@ fn resize_plane<const N: usize>(
             v as f32
         };
     }
-    filter::<N>(src, (sw, sh), (dw, dh), &lut, linear.then(ToSrgb::get))
+    filter_plane::<N>(src, (sw, sh), (dw, dh), &lut, linear.then(ToSrgb::get))
+}
+
+fn filter_plane<const N: usize>(
+    src: &[u8],
+    from: (usize, usize),
+    to: (usize, usize),
+    lut: &[f32; 256],
+    srgb: Option<&ToSrgb>,
+) -> Vec<u8> {
+    filter::<N>(
+        src,
+        from,
+        to,
+        |row, out, cx| across::<N>(row, out, cx, lut),
+        |acc, out| to_codes(acc, out, srgb),
+    )
 }
 
 fn filter<const N: usize>(
     src: &[u8],
     (sw, sh): (usize, usize),
     (dw, dh): (usize, usize),
-    lut: &[f32; 256],
-    srgb: Option<&ToSrgb>,
+    across: impl Fn(&[u8], &mut [f32], &[Contrib]),
+    finish: impl Fn(&[f32], &mut [u8]),
 ) -> Vec<u8> {
     let cx = contributions(sw, dw);
     let cy = contributions(sh, dh);
@@ -206,24 +258,25 @@ fn filter<const N: usize>(
         next = next.max(c.start);
         while next < c.start + c.weights.len() {
             let row = &src[next * sw * N..][..sw * N];
-            across::<N>(row, &mut rows[next % kept * n..][..n], &cx, lut);
+            across(row, &mut rows[next % kept * n..][..n], &cx);
             next += 1;
         }
         acc.fill(0.0);
         for (k, &w) in c.weights.iter().enumerate() {
             add_row(&mut acc, &rows[(c.start + k) % kept * n..][..n], w);
         }
-        to_codes(&acc, o, srgb);
+        finish(&acc, o);
     }
     out
 }
 
 /// Resize interleaved 8-bit RGB pixels with a Lanczos3 filter.
 ///
-/// Besides the result, memory holds the source rows under the filter:
-/// about `6 * max(sh / dh, 1)` rows of `dw` pixels, 4 bytes a sample. Time
-/// grows with `dw * max(sh, dh)`; bound the sizes when they come from
-/// untrusted input.
+/// Besides the result, memory holds the source rows under the filter,
+/// about `6 * max(sh / dh, 1)` rows of `dw` pixels, 4 bytes a sample, and
+/// the filter's weights, some 60 bytes or more for each output column and
+/// row. Time grows with `max(sw, dw) * max(sh, dh)`; bound the sizes when
+/// they come from untrusted input.
 ///
 /// # Panics
 ///
@@ -258,10 +311,11 @@ pub fn resize_rgb(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
 /// Assumes sRGB-encoded input (true of most JPEGs; an embedded ICC profile
 /// with a different transfer curve is not consulted).
 ///
-/// Besides the result, memory holds the source rows under the filter:
-/// about `6 * max(sh / dh, 1)` rows of `dw` pixels, 4 bytes a sample. Time
-/// grows with `dw * max(sh, dh)`; bound the sizes when they come from
-/// untrusted input.
+/// Besides the result, memory holds the source rows under the filter,
+/// about `6 * max(sh / dh, 1)` rows of `dw` pixels, 4 bytes a sample, and
+/// the filter's weights, some 60 bytes or more for each output column and
+/// row. Time grows with `max(sw, dw) * max(sh, dh)`; bound the sizes when
+/// they come from untrusted input.
 ///
 /// # Panics
 ///
@@ -283,10 +337,11 @@ pub fn resize_rgb_linear(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<
 /// Resize 8-bit grayscale pixels with a Lanczos3 filter in linear light,
 /// treating the values as sRGB-encoded; see [`resize_rgb_linear`].
 ///
-/// Besides the result, memory holds the source rows under the filter:
-/// about `6 * max(sh / dh, 1)` rows of `dw` pixels, 4 bytes a sample. Time
-/// grows with `dw * max(sh, dh)`; bound the sizes when they come from
-/// untrusted input.
+/// Besides the result, memory holds the source rows under the filter,
+/// about `6 * max(sh / dh, 1)` rows of `dw` pixels, 4 bytes a sample, and
+/// the filter's weights, some 60 bytes or more for each output column and
+/// row. Time grows with `max(sw, dw) * max(sh, dh)`; bound the sizes when
+/// they come from untrusted input.
 ///
 /// # Panics
 ///
@@ -307,10 +362,11 @@ pub fn resize_gray_linear(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec
 
 /// Resize 8-bit grayscale pixels with a Lanczos3 filter.
 ///
-/// Besides the result, memory holds the source rows under the filter:
-/// about `6 * max(sh / dh, 1)` rows of `dw` pixels, 4 bytes a sample. Time
-/// grows with `dw * max(sh, dh)`; bound the sizes when they come from
-/// untrusted input.
+/// Besides the result, memory holds the source rows under the filter,
+/// about `6 * max(sh / dh, 1)` rows of `dw` pixels, 4 bytes a sample, and
+/// the filter's weights, some 60 bytes or more for each output column and
+/// row. Time grows with `max(sw, dw) * max(sh, dh)`; bound the sizes when
+/// they come from untrusted input.
 ///
 /// # Panics
 ///
@@ -334,10 +390,11 @@ pub fn resize_gray(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
 /// independently and linearly, so the channel values need no
 /// interpretation: inverted ("Adobe") CMYK stays inverted.
 ///
-/// Besides the result, memory holds the source rows under the filter:
-/// about `6 * max(sh / dh, 1)` rows of `dw` pixels, 4 bytes a sample. Time
-/// grows with `dw * max(sh, dh)`; bound the sizes when they come from
-/// untrusted input.
+/// Besides the result, memory holds the source rows under the filter,
+/// about `6 * max(sh / dh, 1)` rows of `dw` pixels, 4 bytes a sample, and
+/// the filter's weights, some 60 bytes or more for each output column and
+/// row. Time grows with `max(sw, dw) * max(sh, dh)`; bound the sizes when
+/// they come from untrusted input.
 ///
 /// # Panics
 ///
@@ -353,6 +410,25 @@ pub fn resize_cmyk(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
         dw as usize,
         dh as usize,
         false,
+    )
+}
+
+/// Resize RGBA pixels, color weighted by alpha, for the npm package.
+#[doc(hidden)]
+pub fn resize_rgba(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
+    // Without transparency the channels can be filtered as they are, and an
+    // unchanged size gives back the same bytes.
+    if (sw, sh) == (dw, dh) || src.as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
+        return resize_cmyk(src, sw, sh, dw, dh);
+    }
+    assert_eq!(src.len(), sw as usize * sh as usize * 4);
+    assert!(sw > 0 && sh > 0 && dw > 0 && dh > 0);
+    filter::<4>(
+        src,
+        (sw as usize, sh as usize),
+        (dw as usize, dh as usize),
+        across_rgba,
+        to_rgba,
     )
 }
 
@@ -553,6 +629,38 @@ mod tests {
     }
 
     #[test]
+    fn rgba_keeps_color_next_to_transparency() {
+        // One color, more or less transparent: only alpha is filtered, and
+        // its channel comes out as if it were a gray image. The square's
+        // edges take the filter past the range of alpha.
+        let (w, h) = (60u32, 50u32);
+        for color in [[100, 150, 60], [0, 255, 1]] {
+            let mut src = Vec::new();
+            let mut alphas = Vec::new();
+            for i in 0..w * h {
+                let (x, y) = (i % w, i / w);
+                let a = match ((15..40).contains(&x) && (9..31).contains(&y), y > 40) {
+                    (true, _) => 255,
+                    (_, true) => (x % 7) as u8,
+                    _ => 0,
+                };
+                let [r, g, b] = if a == 0 { [0; 3] } else { color };
+                src.extend([r, g, b, a]);
+                alphas.push(a);
+            }
+            for (dw, dh) in [(15, 13), (30, 25), (31, 90), (120, 100), (60, 7)] {
+                let out = resize_rgba(&src, w, h, dw, dh);
+                let alphas = resize_gray(&alphas, w, h, dw, dh);
+                for (p, a) in out.as_chunks::<4>().0.iter().zip(alphas) {
+                    let [r, g, b] = if a == 0 { [0; 3] } else { color };
+                    assert_eq!(*p, [r, g, b, a], "{dw}x{dh}");
+                }
+            }
+            assert_eq!(resize_rgba(&src, w, h, w, h), src);
+        }
+    }
+
+    #[test]
     fn linear_identity_is_exact() {
         let (w, h) = (37u32, 23u32);
         let src: Vec<u8> = (0..w * h * 3).map(|i| (i * 31 % 256) as u8).collect();
@@ -560,7 +668,7 @@ mod tests {
         // The shortcut for equal sizes gives what the filter would.
         let lut = std::array::from_fn(|v| srgb_to_linear(v as u8));
         let size = (w as usize, h as usize);
-        let filtered = filter::<3>(&src, size, size, &lut, Some(ToSrgb::get()));
+        let filtered = filter_plane::<3>(&src, size, size, &lut, Some(ToSrgb::get()));
         assert_eq!(filtered, src);
     }
 
@@ -589,7 +697,7 @@ mod tests {
         // The shortcut for equal sizes gives what the filter would.
         let lut = std::array::from_fn(|v| v as f32);
         let size = (w as usize, h as usize);
-        assert_eq!(filter::<3>(&src, size, size, &lut, None), src);
+        assert_eq!(filter_plane::<3>(&src, size, size, &lut, None), src);
     }
 
     #[test]

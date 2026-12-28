@@ -5,6 +5,12 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+## 0.19.0
+
+Resizing, decoding and the JPEG XL conversion are faster, and resizing
+and the conversion take less memory. The API is unchanged; the changes in
+output are listed below.
+
 - Resizing takes far less memory and is faster, with the same output. It
   keeps the few source rows under the filter instead of the whole image
   filtered in one direction: halving a 12-megapixel photo peaks at 10 MB
@@ -34,7 +40,7 @@ entries before it record development that preceded publication.
   segment saying so, no JFIF segment) in other colors.
 - npm: `resize` weights the color of RGBA pixels by their alpha. A canvas
   holds black under transparent pixels, and that black used to darken the
-  edges of a logo or icon made smaller. Pixels without transparency come
+  edges of a logo or icon made smaller. Images without transparency come
   out as before. Four channels that are not RGBA are no longer filtered
   independently, unless the fourth is 255 throughout.
 - npm: `encode` takes a fifth less memory for RGBA pixels, and the

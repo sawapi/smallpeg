@@ -36,8 +36,8 @@ use crate::quant::ZIGZAG;
 /// was before; viewers make their own from the image.
 ///
 /// Returns `None` where [`optimize_jpeg`](crate::optimize_jpeg) does, and
-/// when trimming would leave nothing. The orientation in every EXIF
-/// segment of the output is 1; apart from that, a file with orientation 1
+/// when trimming would leave nothing. Every valid EXIF
+/// orientation in the output is 1; apart from that, a file with orientation 1
 /// (or none) comes out as [`optimize_jpeg`](crate::optimize_jpeg) would
 /// write it. An orientation repeated in XMP is left as it is.
 ///
@@ -346,6 +346,12 @@ mod tests {
                 assert_eq!(up[at..at + want.len()], want[..], "o={o} le={le}");
             }
         }
+        // No link after the entries, but a text of the camera's: kept.
+        let mut maker = b"Exif\0\0MM\0*\0\0\0\x08\0\x01".to_vec();
+        maker.extend(b"\x01\x0F\0\x02\0\0\0\x0C\0\0\0\x16CameraMaker\0");
+        let before = maker.clone();
+        crate::meta::unlink_exif_thumbnail(&mut maker);
+        assert_eq!(maker, before);
         // Cut short or pointing nowhere: left alone, never a panic.
         let full = [b"Exif\0\0".to_vec(), tiff(6)].concat();
         for n in 0..full.len() {
