@@ -63,6 +63,11 @@ pub fn optimize_jpeg_with(data: &[u8], limits: &Limits) -> Option<Vec<u8>> {
 /// progressive input is converted to baseline; that too is lossless, since
 /// the quantized coefficients are preserved exactly.
 ///
+/// One exception: baseline has no 16-bit quantization tables, which some
+/// encoders write at very low quality. A file with one comes out the same
+/// but marked extended sequential (SOF1), as it has to be; common decoders
+/// read that too.
+///
 /// Stable API, like `Encoder::progressive`.
 pub fn optimize_jpeg_baseline(data: &[u8]) -> Option<Vec<u8>> {
     optimize_jpeg_baseline_with(data, &Limits::default())
@@ -1226,7 +1231,7 @@ pub(crate) fn parse_to_recode(data: &[u8], limits: &Limits) -> Option<Parsed> {
 }
 
 fn reencode(data: &[u8], p: Parsed, allow_progressive: bool) -> Vec<u8> {
-    let placed = Placed::new(data, &p, |_| {}, |seg, out| out.extend_from_slice(seg));
+    let placed = Placed::new(data, &p, |_| true, |seg, out| out.extend_from_slice(seg));
     let (meta, scan_at, end) = (p.meta.clone(), p.scan_at, p.end);
     let mut out = encode_parsed(placed, p, allow_progressive);
     append_tail(data, &meta, scan_at, end, &mut out);
@@ -1246,21 +1251,25 @@ pub(crate) struct Placed {
     pub(crate) after_frame: Vec<u8>,
     /// APPn/COM segments after the first scan; written before EOI.
     pub(crate) before_end: Vec<u8>,
+    /// Whether a quantization table is stored in 16 bits per step.
+    wide_steps: bool,
 }
 
 impl Placed {
     /// Copy `p`'s segments from `data`, letting `edit` change each APPn/COM
-    /// segment (marker included) on the way; `dqt` writes each DQT segment.
+    /// segment (marker included) on the way, or leave it out by returning
+    /// false; `dqt` writes each DQT segment.
     pub(crate) fn new(
         data: &[u8],
         p: &Parsed,
-        mut edit: impl FnMut(&mut [u8]),
+        mut edit: impl FnMut(&mut [u8]) -> bool,
         mut dqt: impl FnMut(&[u8], &mut Vec<u8>),
     ) -> Placed {
         let mut placed = Placed {
             head: Vec::with_capacity(1024),
             after_frame: Vec::new(),
             before_end: Vec::new(),
+            wide_steps: false,
         };
         placed.head.extend_from_slice(&[0xFF, 0xD8]);
         for r in &p.meta {
@@ -1273,10 +1282,19 @@ impl Placed {
             };
             let at = out.len();
             out.extend_from_slice(&data[r.clone()]);
-            edit(&mut out[at..]);
+            if !edit(&mut out[at..]) {
+                out.truncate(at);
+            }
         }
         for r in &p.dqt {
-            dqt(&data[r.clone()], &mut placed.head);
+            let seg = &data[r.clone()];
+            dqt(seg, &mut placed.head);
+            let mut at = 4;
+            while at < seg.len() {
+                let wide = seg[at] >> 4 != 0;
+                placed.wide_steps |= wide;
+                at += if wide { 129 } else { 65 };
+            }
         }
         placed
     }
@@ -1289,6 +1307,7 @@ pub(crate) fn encode_parsed(placed: Placed, p: Parsed, allow_progressive: bool) 
         head,
         after_frame,
         before_end,
+        wide_steps,
     } = placed;
     // Wrap the decoded grids in the crate's Component so the existing
     // emitters (optimized-Huffman baseline, scan-optimized progressive)
@@ -1334,7 +1353,8 @@ pub(crate) fn encode_parsed(placed: Placed, p: Parsed, allow_progressive: bool) 
     // Header, tables and the exact entropy bit count come first, so the
     // scan data is only written when baseline can still win.
     let mut base_head = head.clone();
-    emit_sof(&mut base_head, 0xC0);
+    // Baseline (SOF0) allows 8-bit quantization tables only.
+    emit_sof(&mut base_head, if wide_steps { 0xC1 } else { 0xC0 });
     base_head.extend_from_slice(&after_frame);
     let (freqs, payload) = symbol_stats(&comps, &order, n_tables, 1);
     let tables: Vec<HuffTable> = freqs.iter().map(build_huff_table).collect();
@@ -1939,6 +1959,26 @@ mod tests {
         // must never be larger than plain baseline re-encoding elsewhere.
         let full = optimize_jpeg(&j).unwrap();
         assert!(o.len() >= full.len());
+    }
+
+    #[test]
+    fn tables_of_16_bits_are_not_called_baseline() {
+        let rgb = test_rgb(90, 70);
+        let j = Encoder::new(80).progressive(false).encode_rgb(&rgb, 90, 70);
+        // The first DQT segment's first table, in 16 bits per step.
+        let at = markers(&j, 0xDB)[0];
+        let len = u16::from_be_bytes([j[at + 2], j[at + 3]]) + 64;
+        let mut wide = j[..at + 2].to_vec();
+        wide.extend(len.to_be_bytes());
+        wide.push(0x10 | j[at + 4]);
+        wide.extend(j[at + 5..at + 69].iter().flat_map(|&q| [0, q]));
+        wide.extend(&j[at + 69..]);
+        let o = optimize_jpeg_baseline(&wide).unwrap();
+        assert_eq!(sof_marker(&o), 0xC1);
+        assert_eq!(px(&o), px(&j));
+        assert_eq!(sof_marker(&optimize_jpeg_baseline(&j).unwrap()), 0xC0);
+        // Reading our own output gives the same file.
+        assert_eq!(optimize_jpeg_baseline(&o).unwrap(), o);
     }
 
     #[test]
