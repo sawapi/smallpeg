@@ -17,6 +17,8 @@ entries before it record development that preceded publication.
   few images, mostly smooth gradients, the file differs from 0.18.1's by
   some bytes in either direction; the image and the JPEG it gives back
   are the same.
+- JPEG XL: JPEGs whose component ids are not 1, 2, 3 or 0, 1, 2 are
+  converted, where they were refused for no reason.
 - npm: `resize` weights the color of RGBA pixels by their alpha. A canvas
   holds black under transparent pixels, and that black used to darken the
   edges of a logo or icon made smaller. Pixels without transparency come
