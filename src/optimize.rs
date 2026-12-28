@@ -5,8 +5,9 @@
 //! crate's optimized-Huffman baseline and scan-optimized progressive
 //! emitters, keeping whichever is smaller. Decoded pixels are bit-identical
 //! because everything the decoder derives pixels from is preserved:
-//! coefficients, sampling factors and component ids exactly, and the
-//! APPn/COM/DQT segments byte-for-byte. DQT and the APPn/COM segments
+//! the coefficients of every block with visible pixels, sampling factors
+//! and component ids exactly, and the APPn/COM/DQT segments byte-for-byte.
+//! (Blocks that only fill up the last MCUs are replaced by cheaper ones.) DQT and the APPn/COM segments
 //! that came before the frame header are re-emitted after SOI; later
 //! APPn/COM segments keep their side of the frame header and of the first
 //! scan (see [`Placed`]), since readers treat those differently.
@@ -18,7 +19,7 @@
 //! and every failure returns `None`.
 
 use crate::ceil_div;
-use crate::component::{Component, interleave_order};
+use crate::component::{Component, flatten_padding, interleave_order};
 use crate::huffman::{BitWriter, HuffTable, build_huff_table, emit_dht};
 use crate::mpf::append_tail;
 use crate::progressive::encode_progressive_scans;
@@ -1450,7 +1451,7 @@ pub(crate) fn encode_parsed(placed: Placed, p: Parsed, allow_progressive: bool) 
     // emitters (optimized-Huffman baseline, scan-optimized progressive)
     // work unchanged. Component 0 gets table class 0, the rest share
     // class 1 — the conventional assignment.
-    let comps: Vec<Component> = p
+    let mut comps: Vec<Component> = p
         .comps
         .into_iter()
         .enumerate()
@@ -1470,6 +1471,7 @@ pub(crate) fn encode_parsed(placed: Placed, p: Parsed, allow_progressive: bool) 
         })
         .collect();
     let order = interleave_order(&comps, p.mcu_w, p.mcu_h);
+    flatten_padding(&mut comps, &order);
     let emit_sof = |out: &mut Vec<u8>, marker: u8| {
         let sof_len = 8 + 3 * comps.len() as u16;
         out.extend_from_slice(&[0xFF, marker]);
@@ -1651,6 +1653,26 @@ mod tests {
                 assert_eq!(px(&optimize_jpeg(&j).unwrap()), px(&j));
             }
         }
+    }
+
+    #[test]
+    fn padding_blocks_cost_little_and_change_nothing() {
+        // One block row and column of luma is padding in 4:2:0. Fill it
+        // with noise by calling a larger image smaller.
+        let rgb = test_rgb(64, 48);
+        let mut j = Encoder::new(90)
+            .sampling(Sampling::S420)
+            .progressive(false)
+            .encode_rgb(&rgb, 64, 48);
+        let sof = markers(&j, 0xC0)[0];
+        j[sof + 5..sof + 9].copy_from_slice(&[0, 40, 0, 56]);
+        let small = optimize_jpeg_baseline(&j).unwrap();
+        // The Huffman tables were optimal already.
+        assert!(small.len() + 50 < j.len());
+        assert_eq!(px(&small), px(&j));
+        assert_eq!(crate::decode_jpeg(&small), crate::decode_jpeg(&j));
+        assert_eq!(px(&optimize_jpeg(&j).unwrap()), px(&j));
+        assert_eq!(optimize_jpeg_baseline(&small).unwrap(), small);
     }
 
     #[test]

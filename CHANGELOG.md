@@ -5,6 +5,10 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+- Baseline files are a little smaller when a side is not a multiple of 16
+  pixels, from `Encoder` and from `optimize_jpeg_baseline`: the blocks
+  that only fill up the last row and column are coded as cheaply as they
+  can be. No visible pixel changes.
 - `Encoder` writes the quantization table once when luma and chroma share
   it, as they do by default with chroma subsampling up to quality 60, and
   for some images above: 69 bytes less, 1 to 2% of a small thumbnail.

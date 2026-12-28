@@ -130,3 +130,26 @@ pub(crate) fn interleave_order(
     }
     order
 }
+
+/// Make the blocks that only fill up the last MCUs as cheap as they get: no
+/// AC, and the DC of the block coded before. No decoder shows them.
+/// Components with fewer samples than others are left as they are, as a
+/// decoder may look past their edge when it scales them up.
+pub(crate) fn flatten_padding(comps: &mut [Component], order: &[(usize, usize)]) {
+    let h = comps.iter().map(|c| c.h).max();
+    let v = comps.iter().map(|c| c.v).max();
+    for (ci, c) in comps.iter_mut().enumerate() {
+        let padded = c.aw < c.bw || c.ah * c.bw < c.blocks.len();
+        if !padded || (Some(c.h), Some(c.v)) != (h, v) {
+            continue;
+        }
+        let mut dc = 0;
+        for &(_, bi) in order.iter().filter(|o| o.0 == ci) {
+            if bi % c.bw >= c.aw || bi / c.bw >= c.ah {
+                c.blocks[bi] = [0; 64];
+                c.blocks[bi][0] = dc;
+            }
+            dc = c.blocks[bi][0];
+        }
+    }
+}
