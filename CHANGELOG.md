@@ -13,6 +13,9 @@ entries before it record development that preceded publication.
   pixels, from `Encoder` and from `optimize_jpeg_baseline`: the blocks
   that only fill up the last row and column are coded as cheaply as they
   can be. No visible pixel changes.
+- JPEG XL (experimental): color profiles with sampled curves take less
+  room. The common sRGB profile of 3,144 bytes takes about 1,000 bytes
+  instead of 2,600.
 - `Encoder` writes the quantization table once when luma and chroma share
   it, as they do by default with chroma subsampling up to quality 60, and
   for some images above: 69 bytes less, 1 to 2% of a small thumbnail.

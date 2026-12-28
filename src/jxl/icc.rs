@@ -131,11 +131,52 @@ pub(super) fn test_profile(space: &[u8; 4], len: usize) -> Vec<u8> {
     icc
 }
 
-/// The ICC profile as JPEG XL codes it: a byte stream (here the profile
-/// unpredicted: its header relative to the expected one, the rest
-/// copied), entropy coded with contexts from the previous two bytes.
+/// The ICC profile as JPEG XL codes it: a byte stream, entropy coded with
+/// contexts from the previous two bytes. Sampled tone curves, most of the
+/// common sRGB profile, are predicted where that makes it smaller.
 pub(super) fn write_icc(w: &mut Bits, icc: &[u8]) {
-    fn varint(out: &mut Vec<u8>, mut v: u64) {
+    let plain = coded(&stream(icc, &[]));
+    let curves = curves(icc);
+    if !curves.is_empty() {
+        let predicted = coded(&stream(icc, &curves));
+        if predicted.len() < plain.len() {
+            return w.append(&predicted);
+        }
+    }
+    w.append(&plain);
+}
+
+/// Where the values of the sampled curves lie in a profile that
+/// [`describes`] an image: start and length in bytes, in order, apart.
+fn curves(icc: &[u8]) -> Vec<(usize, usize)> {
+    let u32_at = |p: usize| -> Option<usize> {
+        let b = icc.get(p..p.checked_add(4)?)?;
+        Some(u32::from_be_bytes(b.try_into().ok()?) as usize)
+    };
+    let mut found: Vec<(usize, usize)> = (0..u32_at(128).unwrap_or(0))
+        .map_while(|t| u32_at(132 + 12 * t + 4))
+        .filter(|&at| at >= 128 && icc.get(at..at + 4) == Some(b"curv"))
+        .filter_map(|at| Some((at + 12, u32_at(at + 8)?.checked_mul(2)?)))
+        // Fewer values do not pay for the command.
+        .filter(|&(at, n)| n >= 32 && n <= icc.len() - at)
+        .collect();
+    found.sort_unstable();
+    let mut end = 0;
+    found.retain(|&(at, n)| {
+        let apart = at >= end;
+        if apart {
+            end = at + n;
+        }
+        apart
+    });
+    found
+}
+
+/// The byte stream for a profile: its size, commands to rebuild it, and
+/// their data. The header is relative to the expected one, the values of
+/// `curves` to a straight line through the two before, the rest copied.
+fn stream(icc: &[u8], curves: &[(usize, usize)]) -> Vec<u8> {
+    fn varint(out: &mut Vec<u8>, mut v: usize) {
         while v >= 128 {
             out.push((v as u8 & 127) | 128);
             v >>= 7;
@@ -143,22 +184,49 @@ pub(super) fn write_icc(w: &mut Bits, icc: &[u8]) {
         out.push(v as u8);
     }
     let size = icc.len();
+    let head = &icc[..size.min(128)];
     let mut commands = Vec::new();
+    let mut data: Vec<u8> = (head.iter().enumerate())
+        .map(|(i, &b)| b.wrapping_sub(icc_header_prediction(i, size as u32, head)))
+        .collect();
     if size > 128 {
         varint(&mut commands, 0); // no tag list
-        commands.push(1); // copy the rest
-        varint(&mut commands, (size - 128) as u64);
     }
-    let mut stream = Vec::with_capacity(size + 16);
-    varint(&mut stream, size as u64);
-    varint(&mut stream, commands.len() as u64);
-    stream.extend_from_slice(&commands);
-    let head = &icc[..size.min(128)];
-    for (i, &b) in head.iter().enumerate() {
-        stream.push(b.wrapping_sub(icc_header_prediction(i, size as u32, head)));
+    let mut from = 128;
+    for &(at, n) in curves.iter().chain(&[(size, 0)]) {
+        if at > from {
+            commands.push(1); // copy
+            varint(&mut commands, at - from);
+            data.extend_from_slice(&icc[from..at]);
+        }
+        if n > 0 {
+            commands.push(4); // predict
+            commands.push(1 | 1 << 2); // 16-bit values, from two before
+            varint(&mut commands, n);
+            let value = |p: usize| u16::from_be_bytes([icc[p], icc[p + 1]]);
+            let diff = |p: usize| {
+                let line = value(p - 2).wrapping_mul(2).wrapping_sub(value(p - 4));
+                // Byte by byte: nothing is borrowed from the high one.
+                let (v, line) = (value(p).to_be_bytes(), line.to_be_bytes());
+                [v[0].wrapping_sub(line[0]), v[1].wrapping_sub(line[1])]
+            };
+            // All the high bytes, then all the low ones.
+            for k in 0..2 {
+                data.extend((at..at + n).step_by(2).map(|p| diff(p)[k]));
+            }
+        }
+        from = at + n;
     }
-    stream.extend_from_slice(&icc[size.min(128)..]);
+    let mut stream = Vec::with_capacity(size + 32);
+    varint(&mut stream, size);
+    varint(&mut stream, commands.len());
+    stream.extend(commands);
+    stream.extend(data);
+    stream
+}
 
+/// A profile's byte stream, entropy coded.
+fn coded(stream: &[u8]) -> Bits {
     let class = |b: u8| -> (u32, u32) {
         let p1 = match b {
             b'a'..=b'z' | b'A'..=b'Z' => 0,
@@ -187,9 +255,11 @@ pub(super) fn write_icc(w: &mut Bits, icc: &[u8]) {
         };
         tokens.push((ctx, b as u32));
     }
+    let mut w = Bits::default();
     w.u64(stream.len() as u64);
-    let code = write_histograms(w, 41, tokens.iter().copied());
-    code.put_all(w, tokens.iter().copied());
+    let code = write_histograms(&mut w, 41, tokens.iter().copied());
+    code.put_all(&mut w, tokens.iter().copied());
+    w
 }
 
 /// The value JPEG XL predicts for byte `i` of an ICC header.
@@ -221,6 +291,114 @@ fn icc_header_prediction(i: usize, size: u32, h: &[u8]) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rebuilds a profile from its byte stream, as a decoder does.
+    fn rebuild(stream: &[u8]) -> Vec<u8> {
+        fn varint(s: &mut &[u8]) -> usize {
+            let (mut v, mut shift) = (0, 0);
+            loop {
+                let b = s[0] as usize;
+                *s = &s[1..];
+                v |= (b & 127) << shift;
+                shift += 7;
+                if b < 128 {
+                    return v;
+                }
+            }
+        }
+        let mut s = stream;
+        let size = varint(&mut s);
+        let n = varint(&mut s);
+        let (mut commands, mut data) = s.split_at(n);
+        let mut out: Vec<u8> = Vec::new();
+        for i in 0..size.min(128) {
+            let guess = icc_header_prediction(i, size as u32, &[&out[..], &[0; 128]].concat());
+            out.push(data[i].wrapping_add(guess));
+        }
+        data = &data[size.min(128)..];
+        if size > 128 {
+            assert_eq!(varint(&mut commands), 0);
+        }
+        while !commands.is_empty() {
+            let command = varint(&mut commands);
+            if command == 4 {
+                assert_eq!(varint(&mut commands), 5);
+            }
+            let n = varint(&mut commands);
+            let (part, rest) = data.split_at(n);
+            data = rest;
+            if command == 1 {
+                out.extend(part);
+                continue;
+            }
+            assert_eq!(command, 4);
+            for i in 0..n / 2 {
+                let at = |back: usize| {
+                    let p = out.len() - back;
+                    u16::from_be_bytes([out[p], out[p + 1]])
+                };
+                let line = at(2).wrapping_mul(2).wrapping_sub(at(4)).to_be_bytes();
+                out.push(part[i].wrapping_add(line[0]));
+                out.push(part[n / 2 + i].wrapping_add(line[1]));
+            }
+        }
+        assert!(data.is_empty() && out.len() == size);
+        out
+    }
+
+    #[test]
+    fn sampled_curves_are_predicted() {
+        // The test profile with its curves replaced by one of 1024 values,
+        // smooth or noise, for all three; or by three.
+        let profile = |value: fn(u32) -> u16, at: [u32; 3]| {
+            let mut p = test_profile(b"RGB ", 300);
+            for (t, at) in at.iter().enumerate() {
+                let e = 132 + 12 * (3 + t);
+                p[e + 4..e + 8].copy_from_slice(&at.to_be_bytes());
+                p[e + 8..e + 12].copy_from_slice(&(12 + 2048u32).to_be_bytes());
+            }
+            for _ in 0..3 {
+                p.extend(b"curv\0\0\0\0\0\0\x04\0");
+                p.extend((0..1024).flat_map(|i| value(i).to_be_bytes()));
+            }
+            let len = p.len() as u32;
+            p[..4].copy_from_slice(&len.to_be_bytes());
+            p
+        };
+        let smooth = |i: u32| (i * i / 16) as u16;
+        let noise = |i: u32| (i.wrapping_mul(2654435761) >> 9) as u16;
+        for (value, at, found) in [
+            (smooth as fn(u32) -> u16, [300; 3], 1),
+            (smooth, [300, 2360, 4420], 3),
+            (noise, [300, 2360, 4420], 3),
+        ] {
+            let icc = profile(value, at);
+            assert!(describes(&icc, 3));
+            let curves = curves(&icc);
+            assert_eq!(curves.len(), found);
+            for c in [&curves[..], &[]] {
+                assert_eq!(rebuild(&stream(&icc, c)), icc);
+            }
+            let mut w = Bits::default();
+            write_icc(&mut w, &icc);
+            let plain = coded(&stream(&icc, &[])).len();
+            assert!(w.len() <= plain);
+            if value(1) == smooth(1) {
+                // With one curve found, the other two are copied.
+                assert!(w.len() * 10 < plain * if found == 3 { 5 } else { 9 });
+            }
+        }
+        // The first says it goes on into the second.
+        let mut overlapping = profile(smooth, [300, 2360, 4420]);
+        overlapping[308..312].copy_from_slice(&1100u32.to_be_bytes());
+        assert_eq!(curves(&overlapping), [(312, 2200), (4432, 2048)]);
+        let made = stream(&overlapping, &curves(&overlapping));
+        assert_eq!(rebuild(&made), overlapping);
+        for len in [0, 5, 128, 129, 300] {
+            let icc = vec![7; len];
+            assert_eq!(rebuild(&stream(&icc, &curves(&icc))), icc);
+        }
+    }
 
     #[test]
     fn a_profile_has_to_describe_the_image() {
