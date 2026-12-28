@@ -12,6 +12,7 @@ entries before it record development that preceded publication.
   table. On npm the first `resize` of a page gains the most.
 - Resizing to the size an image already has returns a copy at once, as
   happens when `fit_within` finds that the image fits.
+- `apply_orientation` turns a photo by 90° in about a third of the time.
 - JPEG XL (experimental): `jpeg_to_jxl` takes about a third less memory
   (4 to 12 bytes per pixel, from 5 to 20) and a quarter less time. For a
   few images, mostly smooth gradients, the file differs from 0.18.1's by
