@@ -5,6 +5,10 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+- `Encoder` writes the quantization table once when luma and chroma share
+  it, as they do by default with chroma subsampling up to quality 60, and
+  for some images above: 69 bytes less, 1 to 2% of a small thumbnail.
+
 ## 0.19.0
 
 Resizing, decoding and the JPEG XL conversion are faster, and resizing

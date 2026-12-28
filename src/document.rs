@@ -318,8 +318,12 @@ pub(crate) fn encode_document(
     }
     // Optional APP1 (EXIF) / APP2 (ICC) segments, pre-rendered.
     head.extend_from_slice(app_markers);
-    // DQT
+    // DQT, each table once: chroma often has the same as luma.
+    let first = |id: usize| qts.iter().position(|q| *q == qts[id]).unwrap_or(id);
     for (id, qt) in qts.iter().enumerate() {
+        if first(id) != id {
+            continue;
+        }
         head.extend_from_slice(&[0xFF, 0xDB, 0x00, 0x43, id as u8]);
         for i in 0..64 {
             head.push(qt[ZIGZAG[i]] as u8);
@@ -337,7 +341,7 @@ pub(crate) fn encode_document(
         for (i, c) in comps.iter().enumerate() {
             out.push(i as u8 + 1);
             out.push((c.h << 4) | c.v);
-            out.push(c.qt_id);
+            out.push(first(c.qt_id as usize) as u8);
         }
     };
 

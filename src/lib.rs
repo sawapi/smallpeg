@@ -1095,6 +1095,27 @@ mod tests {
     }
 
     #[test]
+    fn equal_quantization_tables_are_written_once() {
+        let (w, h) = (64u32, 48u32);
+        let rgb = test_image(w, h);
+        for progressive in [false, true] {
+            for (q, preset, tables) in [
+                (50, QuantPreset::Photo, 1),
+                (100, QuantPreset::AnnexK, 1),
+                (75, QuantPreset::AnnexK, 2),
+            ] {
+                let jpg = Encoder::new(q)
+                    .quant_preset(preset)
+                    .progressive(progressive)
+                    .encode_rgb(&rgb, w, h);
+                assert_eq!(dqt_tables(&jpg).len(), tables, "q{q}");
+                let img = image::load_from_memory(&jpg).unwrap().to_rgb8();
+                assert!(psnr(&rgb, &img) > 25.0, "q{q}");
+            }
+        }
+    }
+
+    #[test]
     fn photo_444_doubles_chroma_steps() {
         let (w, h) = (64u32, 48u32);
         let rgb = test_image(w, h);
@@ -1104,7 +1125,9 @@ mod tests {
             let (t420, t444) = (tables(q, Sampling::S420), tables(q, Sampling::S444));
             assert_eq!(t420[0], t444[0], "luma unchanged at q{q}");
             for k in 0..64 {
-                assert_eq!(t444[1].1[k], (t420[1].1[k] * 2).min(255), "q{q} step {k}");
+                // One table for both at low quality.
+                let chroma = t420.last().unwrap().1[k];
+                assert_eq!(t444[1].1[k], (chroma * 2).min(255), "q{q} step {k}");
             }
         }
         // Quality 100 keeps all-1 tables; AnnexK is untouched.
