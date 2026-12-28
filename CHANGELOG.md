@@ -9,6 +9,9 @@ entries before it record development that preceded publication.
   same quality on average, and white pages with paper noise 4 to 5%, by
   matching the deringing to the contrast of each block. Photos come out
   the same.
+- JPEG XL (experimental): photos with a lot of detail come out up to 1%
+  smaller, as `jpeg_to_jxl` keeps up to 128 sets of statistics instead of
+  64.
 - Baseline files are a little smaller when a side is not a multiple of 16
   pixels, from `Encoder` and from `optimize_jpeg_baseline`: the blocks
   that only fill up the last row and column are coded as cheaply as they

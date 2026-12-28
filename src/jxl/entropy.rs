@@ -140,7 +140,7 @@ fn add(a: &[u32], b: &[u32]) -> Vec<u32> {
 /// Groups contexts with similar statistics: returns the cluster of each
 /// context and the summed histogram of each cluster.
 fn cluster(hists: &[Vec<u32>]) -> (Vec<u8>, Vec<Vec<u32>>) {
-    const MAX_CLUSTERS: usize = 64;
+    const MAX_CLUSTERS: usize = 128;
     let used: Vec<usize> = (0..hists.len())
         .filter(|&i| hists[i].iter().any(|&c| c > 0))
         .collect();
