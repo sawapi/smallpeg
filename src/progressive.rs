@@ -39,9 +39,12 @@ enum ScanSpec {
 /// coarse first scans concentrating symbol statistics, and every scan
 /// getting its own freshly optimized Huffman table (DHT redefinition
 /// between scans is legal and effectively free).
+///
+/// `ids` are the component ids of the frame header, in frame order.
 pub(crate) fn encode_progressive_scans(
     comps: &[Component],
     order: &[(usize, usize)],
+    ids: &[u8],
     mut out: Vec<u8>,
     threads: usize,
 ) -> Vec<u8> {
@@ -266,8 +269,8 @@ pub(crate) fn encode_progressive_scans(
         out.extend_from_slice(&[0xFF, 0xDA]);
         out.extend_from_slice(&sos_len.to_be_bytes());
         out.push(comps.len() as u8);
-        for (i, c) in comps.iter().enumerate() {
-            out.push(i as u8 + 1);
+        for (&id, c) in ids.iter().zip(comps) {
+            out.push(id);
             out.push((c.table_class as u8) << 4);
         }
         out.extend_from_slice(&[0x00, 0x00, (ah << 4) | al]);
@@ -312,7 +315,7 @@ pub(crate) fn encode_progressive_scans(
             } => {
                 let t = build_huff_table(freq);
                 emit_dht(&mut out, 1, 0, &t);
-                out.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x08, 1, ci as u8 + 1, 0x00]);
+                out.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x08, 1, ids[ci], 0x00]);
                 out.extend_from_slice(&[ss as u8, se as u8, al]);
                 let mut writer = BitWriter::new(out);
                 for_each_ac_band_symbol_sparse(&sparse[ci], ss, se, al, |sym, n, bits| {
@@ -332,7 +335,7 @@ pub(crate) fn encode_progressive_scans(
             } => {
                 let t = build_huff_table(freq);
                 emit_dht(&mut out, 1, 0, &t);
-                out.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x08, 1, ci as u8 + 1, 0x00]);
+                out.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x08, 1, ids[ci], 0x00]);
                 out.extend_from_slice(&[ss as u8, se as u8, ((al + 1) << 4) | al]);
                 let mut writer = BitWriter::new(out);
                 for_each_ac_refine_symbol_sparse(&sparse[ci], ss, se, al, |sym, n, bits| {
