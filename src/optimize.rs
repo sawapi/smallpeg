@@ -39,15 +39,14 @@ const MAX_TOTAL_BLOCKS: usize = 1 << 23;
 ///
 /// Returns the re-encoded file, or `None` for anything that cannot be
 /// safely round-tripped: arithmetic-coded or hierarchical files, 12-bit
-/// precision, component ids other than 1..=N / 0..N-1 (some encoders use
-/// ids to signal the color space, so they must not be rewritten), files
-/// whose restart cadence contradicts their DRI header (some encoders
-/// emit these in progressive mode; standard decoders flag them as
-/// corrupt data and resynchronize), progressive files that stop before
-/// the last scans (decoders may smooth those), files with more than 10
-/// blocks per MCU over all components, or malformed input. The result is not
-/// guaranteed to be smaller than the input — callers should keep
-/// whichever is smaller.
+/// precision, component ids other than 1..=N / 0..N-1, files whose
+/// restart cadence contradicts their DRI header (some encoders emit these
+/// in progressive mode; standard decoders flag them as corrupt data and
+/// resynchronize), progressive files that stop before the last scans
+/// (decoders may smooth those), files with more than 10 blocks per MCU
+/// over all components, or malformed input. The result is not guaranteed
+/// to be smaller than the input — callers should keep whichever is
+/// smaller.
 pub fn optimize_jpeg(data: &[u8]) -> Option<Vec<u8>> {
     optimize_jpeg_with(data, &Limits::default())
 }
@@ -592,9 +591,8 @@ struct ScanComp {
 
 /// Parse a JPEG and entropy-decode every scan into quantized coefficients.
 ///
-/// `any_ids`: accept any set of distinct component ids. Re-encoding writes
-/// ids 1..=N, so the lossless path only takes id sets that are safe to
-/// renumber; the pixel decoder never re-emits them and can take any.
+/// `any_ids`: accept any set of distinct component ids. The lossless path
+/// takes the usual sets only; the pixel decoder can take any.
 pub(crate) fn parse_and_decode(data: &[u8], any_ids: bool, limits: &Limits) -> Option<Parsed> {
     parse(data, any_ids, limits, None)
 }
@@ -758,12 +756,10 @@ fn parse<'a>(
                 let mut ids: Vec<u8> = Vec::new();
                 for &(id, mut h, mut v, tq) in &sof.comps {
                     // Component ids sometimes encode the color space (e.g.
-                    // 'R','G','B' signals RGB to mainstream decoders),
-                    // and our emitters write ids 1..=N. Only accept id sets
-                    // that are safe to normalize: exactly 1..=N, the 0-based
-                    // 0..N-1 convention (some encoders write this; decoders
-                    // interpret it identically to 1..=N), or any single id
-                    // for one-component frames (always grayscale).
+                    // 'R','G','B' signals RGB to mainstream decoders), and
+                    // some decoders tell even 0, 1, 2 from 1, 2, 3 there, so
+                    // they are written back as they are. Accepted are 1..=N,
+                    // 0..N-1 for three components, and any single id.
                     ids.push(id);
                     // A single-component frame is always coded
                     // non-interleaved, where sampling factors carry no
@@ -1490,8 +1486,8 @@ pub(crate) fn encode_parsed(placed: Placed, p: Parsed, allow_progressive: bool) 
         out.extend_from_slice(&p.height.to_be_bytes());
         out.extend_from_slice(&p.width.to_be_bytes());
         out.push(comps.len() as u8);
-        for (i, c) in comps.iter().enumerate() {
-            out.push(i as u8 + 1);
+        for (&id, c) in p.ids.iter().zip(&comps) {
+            out.push(id);
             out.push((c.h << 4) | c.v);
             out.push(c.qt_id);
         }
@@ -1514,8 +1510,8 @@ pub(crate) fn encode_parsed(placed: Placed, p: Parsed, allow_progressive: bool) 
     base_head.extend_from_slice(&[0xFF, 0xDA]);
     base_head.extend_from_slice(&sos_len.to_be_bytes());
     base_head.push(comps.len() as u8);
-    for (i, c) in comps.iter().enumerate() {
-        base_head.push(i as u8 + 1);
+    for (&id, c) in p.ids.iter().zip(&comps) {
+        base_head.push(id);
         base_head.push(((c.table_class as u8) << 4) | c.table_class as u8);
     }
     base_head.extend_from_slice(&[0x00, 0x3F, 0x00]);
@@ -1553,7 +1549,7 @@ pub(crate) fn encode_parsed(placed: Placed, p: Parsed, allow_progressive: bool) 
     let mut prog_head = head;
     emit_sof(&mut prog_head, 0xC2);
     prog_head.extend_from_slice(&after_frame);
-    let mut prog = encode_progressive_scans(&comps, &order, prog_head, 0);
+    let mut prog = encode_progressive_scans(&comps, &order, &p.ids, prog_head, 0);
     let eoi = prog.len() - 2;
     prog.splice(eoi..eoi, before_end.iter().copied());
     if prog.len() <= baseline_min_len {
@@ -1611,6 +1607,58 @@ mod tests {
         (0..j.len() - 1)
             .filter(|&i| j[i..i + 2] == [0xFF, m])
             .collect()
+    }
+
+    #[test]
+    fn component_ids_are_kept() {
+        // Viewers may pick the color space by them.
+        let ids_of = |j: &[u8]| -> (Vec<u8>, Vec<u8>) {
+            let sof = [0xC0, 0xC2].iter().find_map(|&m| markers(j, m).pop());
+            let sof = sof.unwrap();
+            let n = j[sof + 9] as usize;
+            let frame = (0..n).map(|i| j[sof + 10 + 3 * i]).collect();
+            let scans = markers(j, 0xDA).into_iter();
+            let scans = scans.flat_map(|s| (0..j[s + 4] as usize).map(move |i| s + 5 + 2 * i));
+            (frame, scans.map(|at| j[at]).collect())
+        };
+        let rgb = test_rgb(64, 48);
+        for progressive in [false, true] {
+            let e = Encoder::new(80).progressive(progressive);
+            let color = e.encode_rgb(&rgb, 64, 48);
+            let gray = e.encode_gray(&rgb[..64 * 48], 64, 48);
+            for (src, by) in [(&color, 0u8), (&color, 1), (&gray, 1), (&gray, 7)] {
+                // Renumber: the ids become by, by + 1, ...
+                let mut j = src.clone();
+                let sof = markers(&j, 0xC0).pop();
+                let sof = sof.unwrap_or_else(|| markers(&j, 0xC2)[0]);
+                for i in 0..j[sof + 9] as usize {
+                    j[sof + 10 + 3 * i] = by + i as u8;
+                }
+                for s in markers(&j, 0xDA) {
+                    for i in 0..j[s + 4] as usize {
+                        j[s + 5 + 2 * i] = j[s + 5 + 2 * i] - 1 + by;
+                    }
+                }
+                let (want, _) = ids_of(&j);
+                assert_eq!(want[0], by);
+                let mut turned = j.clone();
+                let exif = b"\xFF\xE1\0\x22Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+                turned.splice(2..2, exif.iter().copied());
+                assert_eq!(crate::jpeg_info(&turned).unwrap().orientation, 6);
+                for out in [
+                    optimize_jpeg(&j).unwrap(),
+                    optimize_jpeg_baseline(&j).unwrap(),
+                    crate::upright_jpeg(&j).unwrap(),
+                    crate::upright_jpeg(&turned).unwrap(),
+                ] {
+                    let (frame, scans) = ids_of(&out);
+                    assert_eq!(frame, want);
+                    assert!(scans.iter().all(|id| want.contains(id)));
+                    assert!(want.iter().all(|id| scans.contains(id)));
+                }
+                assert_eq!(px(&optimize_jpeg(&j).unwrap()), px(&j));
+            }
+        }
     }
 
     #[test]

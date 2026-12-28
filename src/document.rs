@@ -398,7 +398,7 @@ pub(crate) fn encode_document(
     // streams and keeping the smaller one is cheap scan optimization.
     let mut prog_head = head;
     emit_sof(&mut prog_head, 0xC2);
-    let prog = encode_progressive_scans(&comps, order, prog_head, threads);
+    let prog = encode_progressive_scans(&comps, order, &[1, 2, 3, 4], prog_head, threads);
     if prog.len() <= baseline_min_len {
         return prog;
     }

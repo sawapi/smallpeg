@@ -29,6 +29,9 @@ entries before it record development that preceded publication.
 - `optimize_jpeg_baseline` and the other lossless functions write a file
   with 16-bit quantization tables as extended sequential (SOF1), not as
   baseline, which does not allow them. Only that marker changes.
+- The lossless functions keep the component ids of the file. They wrote
+  0, 1, 2 as 1, 2, 3, and macOS then showed some RGB files (an Adobe
+  segment saying so, no JFIF segment) in other colors.
 - npm: `resize` weights the color of RGBA pixels by their alpha. A canvas
   holds black under transparent pixels, and that black used to darken the
   edges of a logo or icon made smaller. Pixels without transparency come
