@@ -5,6 +5,12 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+## 0.19.0
+
+Resizing, decoding and the JPEG XL conversion are faster, and resizing
+and the conversion take less memory. The API is unchanged; the changes in
+output are listed below.
+
 - Resizing takes far less memory and is faster, with the same output. It
   keeps the few source rows under the filter instead of the whole image
   filtered in one direction: halving a 12-megapixel photo peaks at 10 MB
