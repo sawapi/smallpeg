@@ -22,6 +22,10 @@ entries before it record development that preceded publication.
 - `Encoder` writes the quantization table once when luma and chroma share
   it, as they do by default with chroma subsampling up to quality 60, and
   for some images above: 69 bytes less, 1 to 2% of a small thumbnail.
+- Resizing gives the same bytes on every system. About one sample in a
+  million used to differ by 1 between, for example, macOS and npm, because
+  the system's sine and power functions round differently; output can
+  differ from 0.19.0's by as much.
 - `encode_cmyk` takes less memory, with the same output: 18 bytes per pixel
   instead of 21 for YCCK with 4:2:0, and 26 instead of 28 otherwise.
 - `optimize_jpeg`, `optimize_jpeg_baseline` and `upright_jpeg` take JPEGs
