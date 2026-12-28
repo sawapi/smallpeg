@@ -223,30 +223,30 @@ impl Encoder {
         let (gw, gh) = (mcu_w * h2, mcu_h * v2);
         let (cw, chh) = (ceil_div(w, h2), ceil_div(h, v2));
 
-        // Full-resolution source planes: C, M, Y, K, or Y, Cb, Cr, K.
-        let mut planes: Vec<Vec<u8>> = vec![vec![0u8; w * h]; 4];
-        for (i, p) in cmyk.as_chunks::<4>().0.iter().enumerate() {
-            if ycck {
-                let (r, g, b) = (
-                    255.0 - p[0] as f32,
-                    255.0 - p[1] as f32,
-                    255.0 - p[2] as f32,
-                );
-                let q = |v: f32| v.round().clamp(0.0, 255.0) as u8;
-                planes[0][i] = q(0.299 * r + 0.587 * g + 0.114 * b);
-                planes[1][i] = q(-0.168736 * r - 0.331264 * g + 0.5 * b + 128.0);
-                planes[2][i] = q(0.5 * r - 0.418688 * g - 0.081312 * b + 128.0);
-            } else {
-                planes[0][i] = p[0];
-                planes[1][i] = p[1];
-                planes[2][i] = p[2];
+        // Channel i of C, M, Y, K, or of Y, Cb, Cr, K: made when it is
+        // coded and dropped after, so that only one is held at a time.
+        let plane = |i: usize| -> Vec<u8> {
+            let px = cmyk.as_chunks::<4>().0;
+            if !ycck || i == 3 {
+                return px.iter().map(|p| p[i]).collect();
             }
-            planes[3][i] = p[3];
-        }
+            let [wr, wg, wb, bias] = [
+                [0.299, 0.587, 0.114, 0.0],
+                [-0.168736, -0.331264, 0.5, 128.0],
+                [0.5, -0.418688, -0.081312, 128.0f32],
+            ][i];
+            px.iter()
+                .map(|p| {
+                    let [r, g, b] = [p[0], p[1], p[2]].map(|v| 255.0 - v as f32);
+                    let v = wr * r + wg * g + wb * b + bias;
+                    v.round().clamp(0.0, 255.0) as u8
+                })
+                .collect()
+        };
         // Box-averaged chroma for 4:2:0 YCCK.
         let chroma: Option<[Vec<f32>; 2]> = (h2 == 2).then(|| {
             core::array::from_fn(|k| {
-                let src = &planes[1 + k];
+                let src = plane(1 + k);
                 let mut out = vec![0f32; cw * chh];
                 for cy in 0..chh {
                     let (y0, y1) = ((cy * 2).min(h - 1), (cy * 2 + 1).min(h - 1));
@@ -265,10 +265,6 @@ impl Encoder {
 
         let auto_hf = self.table_tweak == (1.0, 0.0) && self.quant == QuantPreset::Photo;
         let beta_q = HF_BLEND_MAX * ((self.quality as f32 - 60.0) / 30.0).clamp(0.0, 1.0);
-        let full = |i: usize| {
-            let p = &planes[i];
-            move |x: usize, y: usize| p[y * w + x] as f32
-        };
         // Clipped-pixel deringing on the channels that carry the page:
         // which end is paper depends on the (uninterpreted) inversion
         // convention, so both ends are free.
@@ -279,76 +275,30 @@ impl Encoder {
             let recip_l = dequant_scale(qt_l);
             let recip_c = dequant_scale(&qt_chroma);
             let hv = (h2 as u8, v2 as u8);
-            let mut comps = Vec::with_capacity(4);
-            if ycck {
-                comps.push(plane_component(
-                    full(0),
-                    w,
-                    h,
-                    gw,
-                    gh,
-                    hv,
-                    0,
-                    &recip_l,
-                    der_for(0),
-                ));
-                for k in 0..2 {
-                    let c = match &chroma {
-                        Some(ch) => {
-                            let p = &ch[k];
-                            plane_component(
-                                |x, y| p[y * cw + x],
-                                cw,
-                                chh,
-                                mcu_w,
-                                mcu_h,
-                                (1, 1),
-                                1,
-                                &recip_c,
-                                der_for(1 + k),
-                            )
-                        }
-                        None => plane_component(
-                            full(1 + k),
-                            w,
-                            h,
-                            gw,
-                            gh,
-                            hv,
-                            1,
-                            &recip_c,
-                            der_for(1 + k),
-                        ),
-                    };
-                    comps.push(c);
-                }
-            } else {
-                for i in 0..3 {
-                    comps.push(plane_component(
-                        full(i),
-                        w,
-                        h,
-                        gw,
-                        gh,
-                        hv,
-                        0,
-                        &recip_l,
+            let coded = |i: usize| {
+                // Cb and Cr use the second table.
+                let color = ycck && (i == 1 || i == 2);
+                let (tq, recip) = if color { (1, &recip_c) } else { (0, &recip_l) };
+                if let Some(half) = chroma.as_ref().filter(|_| color) {
+                    let p = &half[i - 1];
+                    let px = |x: usize, y: usize| p[y * cw + x];
+                    return plane_component(
+                        px,
+                        cw,
+                        chh,
+                        mcu_w,
+                        mcu_h,
+                        (1, 1),
+                        tq,
+                        recip,
                         der_for(i),
-                    ));
+                    );
                 }
-            }
-            comps.push(plane_component(
-                full(3),
-                w,
-                h,
-                gw,
-                gh,
-                hv,
-                0,
-                &recip_l,
-                der_for(3),
-            ));
-            comps
+                let p = plane(i);
+                let px = |x: usize, y: usize| p[y * w + x] as f32;
+                plane_component(px, w, h, gw, gh, hv, tq, recip, der_for(i))
+            };
+            (0..4).map(coded).collect()
         };
 
         // The quality-adaptive luma table shape, gated on the
@@ -367,7 +317,7 @@ impl Encoder {
         } else {
             first
         };
-        drop(planes);
+        drop(chroma);
 
         let mut markers = self.app_markers();
         if let Some(t) = adobe {
