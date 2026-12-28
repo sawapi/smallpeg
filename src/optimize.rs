@@ -23,6 +23,7 @@ use crate::huffman::{BitWriter, HuffTable, build_huff_table, emit_dht};
 use crate::mpf::append_tail;
 use crate::progressive::encode_progressive_scans;
 use crate::symbols::{for_each_symbol, symbol_stats};
+use std::cell::OnceCell;
 use std::rc::Rc;
 
 /// Cap on total allocated coefficient blocks (~1 GiB of coefficients),
@@ -316,6 +317,9 @@ pub(crate) struct Parsed {
 /// codes fall back to the canonical-code walk.
 const LOOKAHEAD: u32 = 9;
 
+/// The same for an AC code together with the value bits after it.
+const AC_LOOKAHEAD: u32 = 10;
+
 #[derive(Clone)]
 struct DecHuff {
     values: Vec<u8>,
@@ -325,6 +329,10 @@ struct DecHuff {
     /// Indexed by the next LOOKAHEAD bits: `(length << 8) | value` for
     /// codes up to LOOKAHEAD bits long, 0 when the code is longer.
     lut: Box<[u16; 1 << LOOKAHEAD]>,
+    /// For AC tables, indexed by the next AC_LOOKAHEAD bits: `(value << 16)
+    /// | (run << 8) | bits` where they hold a code and its value, else 0.
+    /// Made when first used: a file can define any number of tables.
+    ac_lut: OnceCell<Box<[i32; 1 << AC_LOOKAHEAD]>>,
 }
 
 impl DecHuff {
@@ -367,10 +375,27 @@ impl DecHuff {
             maxcode,
             valptr,
             lut,
+            ac_lut: OnceCell::new(),
         })
+    }
+
+    #[inline(never)]
+    fn make_ac_lut(&self) -> Box<[i32; 1 << AC_LOOKAHEAD]> {
+        let mut ac_lut = Box::new([0i32; 1 << AC_LOOKAHEAD]);
+        for (i, out) in ac_lut.iter_mut().enumerate() {
+            let e = self.lut[i >> (AC_LOOKAHEAD - LOOKAHEAD)] as u32;
+            let (len, run, s) = (e >> 8, e >> 4 & 15, e & 15);
+            let bits = len + s;
+            if len > 0 && (1..=10).contains(&s) && bits <= AC_LOOKAHEAD {
+                let v = (i as u32 >> (AC_LOOKAHEAD - bits)) & ((1 << s) - 1);
+                *out = extend(v, s) << 16 | (run << 8 | bits) as i32;
+            }
+        }
+        ac_lut
     }
 }
 
+#[derive(Clone, Copy)]
 struct BitReader<'a> {
     d: &'a [u8],
     pos: usize,
@@ -388,7 +413,39 @@ impl<'a> BitReader<'a> {
         }
     }
 
+    /// Take in whole bytes until more than 56 bits wait, or the data ends.
+    ///
+    /// When this is called decides which damaged files are refused: a
+    /// restart needs `pos` to have reached its marker.
+    #[inline(always)]
     fn fill(&mut self) {
+        if self.cnt <= 56
+            && let Some(next) = self.d.get(self.pos..self.pos + 8)
+        {
+            let next = u64::from_be_bytes(next.try_into().unwrap());
+            // Whether a byte is 0xFF: its complement is the zero byte.
+            let ones = u64::MAX / 0xFF;
+            if (!next).wrapping_sub(ones) & next & (ones << 7) == 0 {
+                let n = (64 - self.cnt) / 8 * 8;
+                // (Twice, as n may be 64.)
+                self.buf = self.buf << (n - 1) << 1 | next >> (64 - n);
+                self.cnt += n;
+                self.pos += n as usize / 8;
+                return;
+            }
+        }
+        self.fill_bytes();
+    }
+
+    /// [`Self::fill`] as a call, for where it is seldom needed.
+    #[inline(never)]
+    fn fill_apart(&mut self) {
+        self.fill();
+    }
+
+    /// [`Self::fill`] with an eye on stuffing, markers and the end.
+    #[inline(never)]
+    fn fill_bytes(&mut self) {
         while self.cnt <= 56 && self.pos < self.d.len() {
             let b = self.d[self.pos];
             if b == 0xFF {
@@ -410,7 +467,7 @@ impl<'a> BitReader<'a> {
             return Some(0);
         }
         if self.cnt < n {
-            self.fill();
+            self.fill_apart();
             if self.cnt < n {
                 return None;
             }
@@ -423,6 +480,26 @@ impl<'a> BitReader<'a> {
         self.bits(1)
     }
 
+    /// An AC code with its value, where `ac_lut` has them: (run, value).
+    /// Otherwise nothing is consumed, and `huff` comes next.
+    #[inline(always)]
+    fn ac(&mut self, t: &DecHuff) -> Option<(usize, i16)> {
+        if self.cnt < 16 {
+            self.fill();
+        }
+        if self.cnt < AC_LOOKAHEAD {
+            return None;
+        }
+        let next = (self.buf >> (self.cnt - AC_LOOKAHEAD)) as usize;
+        let e = t.ac_lut.get_or_init(|| t.make_ac_lut())[next & ((1 << AC_LOOKAHEAD) - 1)];
+        if e == 0 {
+            return None;
+        }
+        self.cnt -= e as u32 & 0xFF;
+        Some((e as usize >> 8 & 15, (e >> 16) as i16))
+    }
+
+    #[inline(always)]
     fn huff(&mut self, t: &DecHuff) -> Option<u8> {
         if self.cnt < 16 {
             self.fill();
@@ -434,6 +511,12 @@ impl<'a> BitReader<'a> {
                 return Some(e as u8);
             }
         }
+        self.huff_long(t)
+    }
+
+    /// [`Self::huff`] for a code `lut` does not have.
+    #[inline(never)]
+    fn huff_long(&mut self, t: &DecHuff) -> Option<u8> {
         let avail = self.cnt.min(16);
         if avail == 0 {
             return None;
@@ -967,6 +1050,9 @@ impl<'a> Scan<'a> {
             let c = &comps[self.sc[0].ci];
             (0..c.v.min(c.ah.saturating_sub(my * c.v)), c.aw)
         };
+        if let Kind::Seq = self.kind {
+            return self.seq_row(comps, rows, cols, at);
+        }
         let Scan {
             r,
             sc,
@@ -1007,11 +1093,7 @@ impl<'a> Scan<'a> {
                     let blk = &mut comps[s.ci].blocks[bi];
                     let pred = &mut self.preds[s.ci];
                     match self.kind {
-                        Kind::Seq => {
-                            let dc = self.dc[s.dc].as_deref()?;
-                            let ac = self.ac[s.ac].as_deref()?;
-                            decode_block_seq(r, blk, dc, ac, pred)?;
-                        }
+                        Kind::Seq => return None, // done above
                         Kind::DcFirst => {
                             let dc = self.dc[s.dc].as_deref()?;
                             let t = r.huff(dc)? as u32;
@@ -1046,6 +1128,54 @@ impl<'a> Scan<'a> {
         Some(())
     }
 
+    /// [`Self::mcu_row`] for a sequential scan: `rows` of units, `cols` in
+    /// each. Apart from the others, so that each loop compiles well.
+    #[inline(never)]
+    fn seq_row(
+        &mut self,
+        comps: &mut [FComp],
+        rows: core::ops::Range<usize>,
+        cols: usize,
+        at: usize,
+    ) -> Option<()> {
+        // Worked on as a copy, which can stay in registers.
+        let mut r = self.r;
+        // A unit's blocks: component, tables, index in `blocks` for the
+        // first unit of a row, and the step to the next unit's.
+        let mut unit: Vec<(usize, &DecHuff, &DecHuff, usize, usize)> = Vec::new();
+        for row in rows {
+            unit.clear();
+            for s in &self.sc {
+                let c = &comps[s.ci];
+                let dc = self.dc[s.dc].as_deref()?;
+                let ac = self.ac[s.ac].as_deref()?;
+                if self.sc.len() > 1 {
+                    for i in 0..c.v * c.h {
+                        let first = (at * c.v + i / c.h) * c.bw + i % c.h;
+                        unit.push((s.ci, dc, ac, first, c.h));
+                    }
+                } else {
+                    unit.push((s.ci, dc, ac, (at * c.v + row) * c.bw, 1));
+                }
+            }
+            for x in 0..cols {
+                if self.ri > 0 && self.units_done == self.ri {
+                    r.restart(self.rst)?;
+                    self.rst = (self.rst + 1) & 7;
+                    self.preds.fill(0);
+                    self.units_done = 0;
+                }
+                self.units_done += 1;
+                for &(ci, dc, ac, first, step) in &unit {
+                    let blk = &mut comps[ci].blocks[first + x * step];
+                    decode_block_seq(&mut r, blk, dc, ac, &mut self.preds[ci])?;
+                }
+            }
+        }
+        self.r = r;
+        Some(())
+    }
+
     /// After the last MCU row: where the scan's data ends, which is at the
     /// next marker or before it (any buffered leftover bits are padding).
     /// `None` if an EOB run promises more blocks than the scan has.
@@ -1054,6 +1184,7 @@ impl<'a> Scan<'a> {
     }
 }
 
+#[inline(always)]
 fn decode_block_seq(
     r: &mut BitReader,
     blk: &mut [i16; 64],
@@ -1073,6 +1204,12 @@ fn decode_block_seq(
     blk[0] = *pred as i16;
     let mut k = 1usize;
     while k <= 63 {
+        if let Some((run, v)) = r.ac(ac) {
+            k += run;
+            *blk.get_mut(k)? = v;
+            k += 1;
+            continue;
+        }
         let rs = r.huff(ac)?;
         let (run, s) = ((rs >> 4) as usize, (rs & 0x0F) as u32);
         if s == 0 {
@@ -1110,6 +1247,18 @@ fn decode_block_ac_first(
     }
     let mut k = ss;
     while k <= se {
+        // (Values of 10 bits at most: under 5, `al` always fits.)
+        if al < 5
+            && let Some((run, v)) = r.ac(ac)
+        {
+            k += run;
+            if k > se {
+                return None;
+            }
+            blk[k] = v << al;
+            k += 1;
+            continue;
+        }
         let rs = r.huff(ac)?;
         let (run, s) = ((rs >> 4) as usize, (rs & 0x0F) as u32);
         if s == 0 {

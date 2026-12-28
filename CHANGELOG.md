@@ -12,6 +12,9 @@ entries before it record development that preceded publication.
   table. On npm the first `resize` of a page gains the most.
 - Resizing to the size an image already has returns a copy at once, as
   happens when `fit_within` finds that the image fits.
+- Decoding takes less time, with the same pixels: about a quarter less on
+  npm, and in Rust 6% less for photos of 8 to 12 megapixels and 13 to 22%
+  less at 100 megapixels.
 - `apply_orientation` turns a photo by 90° in about a third of the time.
 - JPEG XL (experimental): `jpeg_to_jxl` takes about a third less memory
   (4 to 12 bytes per pixel, from 5 to 20) and a quarter less time. For a
