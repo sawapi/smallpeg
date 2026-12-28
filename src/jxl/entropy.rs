@@ -29,11 +29,13 @@ enum Codes {
         lens: Vec<Vec<u8>>,
         codes: Vec<Vec<u16>>,
     },
-    /// Normalized frequencies (summing to 4096) and, per symbol and
-    /// offset, the state slot the decoder maps back to them.
+    /// By `code << 8 | symbol`, the normalized frequency and the sum of
+    /// those before it in the code (4096 in all); and by `code << 12`
+    /// plus that sum plus an offset below the frequency, the state slot
+    /// the decoder maps back to them.
     Ans {
-        freq: Vec<Vec<u16>>,
-        slots: Vec<Vec<Vec<u16>>>,
+        freq: Vec<(u16, u16)>,
+        slots: Vec<u16>,
     },
 }
 
@@ -57,47 +59,75 @@ impl Code {
                 // ANS codes backwards; the decoder then reads the final
                 // state first and each symbol's refill before its raw bits.
                 let mut state: u32 = 0x13_0000;
-                let mut out = Vec::with_capacity(tokens.size_hint().0);
+                let mut out: Vec<(u64, u32)> = Vec::with_capacity(tokens.size_hint().0);
                 for (c, v) in tokens.rev() {
                     let cl = self.ctx_map[c as usize] as usize;
                     let (t, nb, bits) = hybrid(v);
-                    let f = freq[cl][t] as u32;
-                    let mut refill = None;
+                    let (f, before) = freq[cl << 8 | t];
+                    let (f, mut bits, mut nb) = (f as u32, bits as u64, nb);
+                    // The refill goes ahead of the raw bits.
                     if (state >> 20) >= f {
-                        refill = Some(state & 0xFFFF);
+                        bits = bits << 16 | (state & 0xFFFF) as u64;
+                        nb += 16;
                         state >>= 16;
                     }
-                    state = ((state / f) << 12) + slots[cl][t][(state % f) as usize] as u32;
-                    out.push((refill, nb, bits));
+                    state = ((state / f) << 12)
+                        + slots[(cl << 12) + before as usize + (state % f) as usize] as u32;
+                    out.push((bits, nb));
                 }
                 w.put(32, state as u64);
-                for &(refill, nb, bits) in out.iter().rev() {
-                    if let Some(r) = refill {
-                        w.put(16, r as u64);
-                    }
-                    w.put(nb, bits as u64);
+                let bits: usize = out.iter().map(|x| x.1 as usize).sum();
+                w.out.reserve(bits / 8 + 8);
+                for &(bits, nb) in out.iter().rev() {
+                    w.put(nb, bits);
                 }
             }
         }
     }
 }
 
-/// Bits to code `h` with an ideal code for it.
-fn entropy(h: &[u32]) -> f64 {
-    let total: u64 = h.iter().map(|&c| c as u64).sum();
-    if total == 0 {
-        return 0.0;
+/// `n log2 n`, from the table `small` where it reaches.
+fn n_log_n(n: u32, small: &[f64]) -> f64 {
+    match small.get(n as usize) {
+        Some(&v) => v,
+        None => n as f64 * (n as f64).log2(),
     }
-    let t = total as f64;
-    h.iter()
-        .filter(|&&c| c > 0)
-        .map(|&c| c as f64 * (t / c as f64).log2())
-        .sum()
 }
 
-/// Estimated cost of a histogram, its code description included.
-fn cost(h: &[u32]) -> f64 {
-    entropy(h) + 4.0 * h.iter().filter(|&&c| c > 0).count() as f64 + 16.0
+/// What the cost of a histogram is made of, so that the cost of another
+/// one added to it takes a look at that one's symbols only.
+struct Sums {
+    total: u32,
+    /// Symbols that occur.
+    used: u32,
+    /// `n log2 n` of each count, and their sum.
+    each: Vec<f64>,
+    sum: f64,
+    /// Estimated bits to code the histogram's symbols and describe it.
+    cost: f64,
+}
+
+impl Sums {
+    fn new(h: &[u32], small: &[f64]) -> Sums {
+        let each: Vec<f64> = h.iter().map(|&c| n_log_n(c, small)).collect();
+        let total = h.iter().sum();
+        let used = h.iter().filter(|&&c| c > 0).count() as u32;
+        let sum = each.iter().sum();
+        let cost = Sums::cost(total, used, sum, small);
+        Sums {
+            total,
+            used,
+            each,
+            sum,
+            cost,
+        }
+    }
+
+    /// An ideal code for the symbols, `total log2 total - sum`, and its
+    /// description.
+    fn cost(total: u32, used: u32, sum: f64, small: &[f64]) -> f64 {
+        n_log_n(total, small) - sum + 4.0 * used as f64 + 16.0
+    }
 }
 
 fn add(a: &[u32], b: &[u32]) -> Vec<u32> {
@@ -120,7 +150,35 @@ fn cluster(hists: &[Vec<u32>]) -> (Vec<u8>, Vec<Vec<u32>>) {
     }
     // Seeds, farthest first: each next seed is the histogram that would
     // cost the most to merge into the nearest seed so far.
-    let merge_cost = |h: &[u32], c: &[u32]| cost(&add(h, c)) - cost(c) - cost(h);
+    let small: Vec<f64> = (0..4096u32)
+        .map(|n| n as f64 * (n.max(1) as f64).log2())
+        .collect();
+    let own: Vec<Sums> = hists.iter().map(|h| Sums::new(h, &small)).collect();
+    // The symbols each context uses, with their counts.
+    let sparse: Vec<Vec<(u16, u32)>> = hists
+        .iter()
+        .map(|h| {
+            (0..)
+                .zip(h)
+                .filter(|x| *x.1 > 0)
+                .map(|(i, &c)| (i, c))
+                .collect()
+        })
+        .collect();
+    // What merging context i into the histogram c costs over keeping both.
+    let merge_cost = |i: usize, c: &[u32], cs: &Sums| {
+        let (mut sum, mut used) = (cs.sum, cs.used);
+        for &(s, n) in &sparse[i] {
+            match c.get(s as usize) {
+                Some(&m) if m > 0 => sum += n_log_n(m + n, &small) - cs.each[s as usize],
+                _ => {
+                    sum += own[i].each[s as usize];
+                    used += 1;
+                }
+            }
+        }
+        Sums::cost(own[i].total + cs.total, used, sum, &small) - cs.cost - own[i].cost
+    };
     let mut seeds: Vec<usize> = vec![
         *used
             .iter()
@@ -129,7 +187,7 @@ fn cluster(hists: &[Vec<u32>]) -> (Vec<u8>, Vec<Vec<u32>>) {
     ];
     let mut dist: Vec<f64> = used
         .iter()
-        .map(|&i| merge_cost(&hists[i], &hists[seeds[0]]))
+        .map(|&i| merge_cost(i, &hists[seeds[0]], &own[seeds[0]]))
         .collect();
     while seeds.len() < MAX_CLUSTERS.min(used.len()) {
         let (k, &d) = dist
@@ -144,21 +202,23 @@ fn cluster(hists: &[Vec<u32>]) -> (Vec<u8>, Vec<Vec<u32>>) {
         let s = used[k];
         seeds.push(s);
         for (j, &i) in used.iter().enumerate() {
-            dist[j] = dist[j].min(merge_cost(&hists[i], &hists[s]));
+            dist[j] = dist[j].min(merge_cost(i, &hists[s], &own[s]));
         }
     }
     // Assign each context to its cheapest cluster, then refine once.
     let mut centers: Vec<Vec<u32>> = seeds.iter().map(|&s| hists[s].clone()).collect();
     for _ in 0..2 {
         let mut next: Vec<Vec<u32>> = vec![Vec::new(); centers.len()];
+        let center: Vec<Sums> = centers.iter().map(|c| Sums::new(c, &small)).collect();
         for &i in &used {
-            let best = (0..centers.len())
-                .min_by(|&a, &b| {
-                    merge_cost(&hists[i], &centers[a])
-                        .partial_cmp(&merge_cost(&hists[i], &centers[b]))
-                        .unwrap()
-                })
-                .unwrap();
+            let mut best = 0;
+            let mut least = f64::INFINITY;
+            for (a, c) in centers.iter().enumerate() {
+                let m = merge_cost(i, c, &center[a]);
+                if m < least {
+                    (best, least) = (a, m);
+                }
+            }
             map[i] = best as u8;
             next[best] = add(&next[best], &hists[i]);
         }
@@ -386,6 +446,12 @@ pub(super) fn write_histograms(
         }
         h[t] += 1;
     }
+    write_histograms_of(w, hists)
+}
+
+/// [`write_histograms`] for tokens already counted, by context.
+pub(super) fn write_histograms_of(w: &mut Bits, hists: Vec<Vec<u32>>) -> Code {
+    let num_ctx = hists.len();
     let (ctx_map, clusters) = if num_ctx == 1 {
         (vec![0], vec![hists[0].clone()])
     } else {
@@ -470,10 +536,10 @@ fn ans_codes(clusters: &[Vec<u32>], log_alpha: u32) -> (Bits, Codes, f64) {
         w.put(3, 2); // mantissa bits in the token: ceil_log2(4 + 1) bits
         w.put(2, 0); // low bits: ceil_log2(4 - 2 + 1) bits
     }
-    let mut freq = Vec::new();
+    let mut freq = vec![(0u16, 0u16); clusters.len() << 8];
     let mut slots = Vec::new();
     let mut bits = 0.0;
-    for h in clusters {
+    for (cl, h) in clusters.iter().enumerate() {
         let f = write_ans_histogram(&mut w, h, log_alpha);
         bits += h
             .iter()
@@ -481,8 +547,12 @@ fn ans_codes(clusters: &[Vec<u32>], log_alpha: u32) -> (Bits, Codes, f64) {
             .filter(|(c, _)| **c > 0)
             .map(|(&c, &f)| c as f64 * (4096.0 / f as f64).log2())
             .sum::<f64>();
-        slots.push(ans_slots(&f, log_alpha));
-        freq.push(f);
+        let mut before = 0;
+        for (t, &f) in f.iter().enumerate() {
+            freq[cl << 8 | t] = (f, before);
+            before += f;
+        }
+        slots.extend(ans_slots(&f, log_alpha).into_iter().flatten());
     }
     (w, Codes::Ans { freq, slots }, bits)
 }

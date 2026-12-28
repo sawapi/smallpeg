@@ -299,14 +299,14 @@ look.
   (for example one that changes its restart interval between scans); the
   image is converted all the same.
 
-It takes about 6 to 21 bytes of memory per pixel besides the JPEG and
-the result, more for full-color (4:4:4), high-quality and noisy images: a
-24-megapixel photo needs about 150 to 500 MB. What the file holds besides
+It takes about 4 to 12 bytes of memory per pixel besides the JPEG, more
+for full-color (4:4:4), high-quality and noisy images: a 24-megapixel
+photo needs about 100 to 300 MB. What the file holds besides
 the image (comments, application segments) is held once more when
 `reconstruction` is on, so a file that is mostly such data takes about
 three times its size. At the limits, 100 megapixels and 512 MB, the worst
-cases are about 3 GB, near the 4 GB a WebAssembly module can address,
-and a browser may refuse that much well before. Should the module
+cases take over 2 GB of the 4 GB a WebAssembly module can address, and a
+browser may refuse that much. Should the module
 trap (a `WebAssembly.RuntimeError`), it may be left unusable: restart
 the process in Node, reload the page in the browser. A module keeps the
 memory its largest conversion took, for as long as it is loaded: to give
