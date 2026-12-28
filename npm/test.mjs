@@ -2,7 +2,10 @@
 // `./npm/build.sh` first, then `node npm/test.mjs`.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // By package name, so the exports map is exercised too. The Node build
@@ -382,3 +385,25 @@ function api(entry) {
 }
 assert.deepEqual(api("node"), api("web"), "node.d.mts and web.d.mts differ in the shared API");
 assert.deepEqual(api("jxl-node"), api("jxl-web"), "jxl-node.d.mts and jxl-web.d.mts differ in the shared API");
+
+// The .wasm is in web/ only, and the Node glue finds it there. A server
+// bundle may instead have the glue in a file of its own, with a copy of
+// the .wasm beside it.
+{
+  const require = createRequire(import.meta.url);
+  const dir = mkdtempSync(join(tmpdir(), "smallpeg-glue-"));
+  try {
+    writeFileSync(join(dir, "package.json"), "{}");
+    for (const [name, from, web] of [["smallpeg_wasm", "node", "web"], ["smallpeg_jxl_wasm", "jxl-node", "jxl-web"]]) {
+      const file = (path) => fileURLToPath(new URL(path, import.meta.url));
+      assert.ok(!existsSync(file(`${from}/${name}_bg.wasm`)), `${from}/ has no .wasm of its own`);
+      copyFileSync(file(`${from}/${name}.js`), join(dir, `${name}.js`));
+      assert.throws(() => require(join(dir, `${name}.js`)), { code: "ENOENT" });
+      copyFileSync(file(`${web}/${name}_bg.wasm`), join(dir, `${name}_bg.wasm`));
+      assert.ok(Object.keys(require(join(dir, `${name}.js`))).length > 0);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+console.log("one .wasm for both: ok");

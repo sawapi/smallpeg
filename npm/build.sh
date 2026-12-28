@@ -48,14 +48,35 @@ RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+simd128" \
 wasm-bindgen --target nodejs --out-dir npm/jxl-node --out-name smallpeg_jxl_wasm "$WASM"
 wasm-bindgen --target web --out-dir npm/jxl-web --out-name smallpeg_jxl_wasm "$WASM"
 
+# The .wasm files for Node and the browser are the same, so the package
+# holds one of each, in web/. The Node glue still looks beside itself too:
+# that is where a bundled server may have put a copy.
+for f in smallpeg_wasm:node:web smallpeg_jxl_wasm:jxl-node:jxl-web; do
+  IFS=: read -r name from to <<<"$f"
+  cmp "npm/$from/${name}_bg.wasm" "npm/$to/${name}_bg.wasm"
+  rm "npm/$from/${name}_bg.wasm"
+  node - "npm/$from/$name.js" "../$to/${name}_bg.wasm" <<'JS'
+const { readFileSync, writeFileSync } = require("node:fs");
+const [file, shared] = process.argv.slice(2);
+const read = "const wasmBytes = require('fs').readFileSync(wasmPath);";
+const glue = readFileSync(file, "utf8");
+if (glue.split(read).length !== 2) throw new Error(`${file}: the glue loads its .wasm in another way`);
+writeFileSync(file, glue.replace(read, () => `let wasmBytes;
+try {
+    wasmBytes = require('fs').readFileSync(\`\${__dirname}/${shared}\`);
+} catch {
+    wasmBytes = require('fs').readFileSync(wasmPath);
+}`));
+JS
+done
+
 # The web glue is an ES module; say so, or Node reparses it with a warning.
 echo '{ "type": "module" }' > npm/web/package.json
 echo '{ "type": "module" }' > npm/jxl-web/package.json
 
 # Shrink further when Binaryen's wasm-opt is installed (optional).
 if command -v wasm-opt >/dev/null; then
-  for f in npm/node/smallpeg_wasm_bg.wasm npm/web/smallpeg_wasm_bg.wasm \
-    npm/jxl-node/smallpeg_jxl_wasm_bg.wasm npm/jxl-web/smallpeg_jxl_wasm_bg.wasm; do
+  for f in npm/web/smallpeg_wasm_bg.wasm npm/jxl-web/smallpeg_jxl_wasm_bg.wasm; do
     wasm-opt -O3 --enable-simd --enable-bulk-memory --enable-nontrapping-float-to-int \
       --enable-sign-ext --enable-reference-types --enable-multivalue \
       --enable-mutable-globals -o "$f" "$f"
@@ -66,5 +87,5 @@ rm -rf npm/dist
 npm/node_modules/.bin/tsc -p npm
 
 cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY.md npm/
-ls -l npm/node/*.wasm npm/web/*.wasm npm/jxl-node/*.wasm npm/jxl-web/*.wasm
+ls -l npm/web/*.wasm npm/jxl-web/*.wasm
 echo "npm package ready in npm/"
