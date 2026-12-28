@@ -13,6 +13,20 @@ TypeScript types.
 [GitHub](https://github.com/sawapi/smallpeg) ·
 [Changelog](https://github.com/sawapi/smallpeg/blob/main/CHANGELOG.md)
 
+## Command line
+
+Make a JPEG smaller without changing a pixel, with nothing to install:
+
+```sh
+npx smallpeg photo.jpg -o smaller.jpg
+```
+
+Or encode it again, reduced to fit:
+
+```sh
+npx smallpeg photo.jpg -o small.jpg --quality 80 --max-width 1600
+```
+
 ## Install
 
 ```sh

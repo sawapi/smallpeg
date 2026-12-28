@@ -20,6 +20,7 @@ WebAssembly in Node and the browser.
 ```sh
 cargo add smallpeg      # Rust
 npm install smallpeg    # Node and the browser
+npx smallpeg photo.jpg -o smaller.jpg    # or straight from the command line
 ```
 
 The npm package has its own [README](https://github.com/sawapi/smallpeg/blob/main/npm/README.md)
