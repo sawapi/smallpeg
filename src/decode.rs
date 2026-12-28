@@ -148,21 +148,49 @@ pub(crate) fn decode_rows(
 /// YCbCr (JFIF, full range) to RGB for one row:
 /// R = Y + 1.402 Cr', G = Y - 0.344136 Cb' - 0.714136 Cr',
 /// B = Y + 1.772 Cb' (Cb' = Cb - 128), in fixed point with 16 fractional
-/// bits, rounded half up, clamped. No table lookups, so it vectorizes.
+/// bits, rounded half up, clamped.
 pub(crate) fn ycc_row(y: &[u8], cb: &[u8], cr: &[u8], out: &mut [[u8; 3]]) {
-    const R_CR: i32 = 91881; // 1.402
-    const G_CB: i32 = -22554; // -0.344136
-    const G_CR: i32 = -46802; // -0.714136
-    const B_CB: i32 = 116130; // 1.772
-    const HALF: i32 = 1 << 15;
-    for (o, ((&yy, &b), &r)) in out.iter_mut().zip(y.iter().zip(cb).zip(cr)) {
-        let (yy, b, r) = (yy as i32, b as i32 - 128, r as i32 - 128);
-        *o = [
-            (yy + ((R_CR * r + HALF) >> 16)).clamp(0, 255) as u8,
-            (yy + ((G_CB * b + G_CR * r + HALF) >> 16)).clamp(0, 255) as u8,
-            (yy + ((B_CB * b + HALF) >> 16)).clamp(0, 255) as u8,
-        ];
+    let n = out.len();
+    let (y, y_rest) = y[..n].as_chunks::<16>();
+    let (cb, cb_rest) = cb[..n].as_chunks::<16>();
+    let (cr, cr_rest) = cr[..n].as_chunks::<16>();
+    let (out, out_rest) = out.as_chunks_mut::<16>();
+    for (((o, y), cb), cr) in out.iter_mut().zip(y).zip(cb).zip(cr) {
+        *o = ycc16(y, cb, cr);
     }
+    let pad = |rest: &[u8]| {
+        let mut a = [0; 16];
+        a[..rest.len()].copy_from_slice(rest);
+        a
+    };
+    let last = ycc16(&pad(y_rest), &pad(cb_rest), &pad(cr_rest));
+    out_rest.copy_from_slice(&last[..n % 16]);
+}
+
+/// 16 pixels of [`ycc_row`]. The whole part of each factor is added apart
+/// (1.402 = 1 + 0.402, 1.772 = 2 - 0.228, -0.714136 = -1 + 0.285864), so
+/// that the rest fits 16 bits and compiles to short vector products.
+#[inline(always)]
+fn ycc16(y: &[u8; 16], cb: &[u8; 16], cr: &[u8; 16]) -> [[u8; 3]; 16] {
+    const R_CR: i16 = 26345; // 0.402
+    const G_CB: i16 = -22554; // -0.344136
+    const G_CR: i16 = 18734; // 0.285864
+    const B_CB: i16 = -14942; // -0.228
+    let mul = |a: i16, b: i16| a as i32 * b as i32;
+    let round = |v: i32| ((v + (1 << 15)) >> 16) as i16;
+    let byte = |v: i16| v.clamp(0, 255) as u8;
+    let (mut r, mut g, mut b) = ([0; 16], [0; 16], [0; 16]);
+    for i in 0..16 {
+        let (y, cb, cr) = (y[i] as i16, cb[i] as i16 - 128, cr[i] as i16 - 128);
+        r[i] = byte(y + cr + round(mul(R_CR, cr)));
+        g[i] = byte(y - cr + round(mul(G_CB, cb) + mul(G_CR, cr)));
+        b[i] = byte(y + 2 * cb + round(mul(B_CB, cb)));
+    }
+    let mut out = [[0; 3]; 16];
+    for i in 0..16 {
+        out[i] = [r[i], g[i], b[i]];
+    }
+    out
 }
 
 /// The part of a component's samples that is in memory: `KEEP` rows and
@@ -198,33 +226,43 @@ impl Plane {
         self.data.copy_within(end - kept.., 0);
         self.first = my * c.v * 8;
         let data = &mut self.data[kept..];
-        let mut f = [0f32; 64];
         for (bi, blk) in c.blocks.iter().enumerate() {
             let (bx, by) = (bi % c.bw, bi / c.bw);
             let at = by * 8 * stride + bx * 8;
-            if blk[1..].iter().all(|&v| v == 0) {
+            if blk[1..].iter().fold(0, |any, &v| any | v) == 0 {
                 // DC only (most blocks of flat content): a constant block,
                 // DC basis C(0)^2 / 4 = 1/8.
-                let v = (blk[0] as f32 * qt[0] as f32 / 8.0 + 128.0)
-                    .round()
-                    .clamp(0.0, 255.0) as u8;
+                let v = to_u8(blk[0] as f32 * qt[0] as f32 / 8.0);
                 for y in 0..8 {
                     data[at + y * stride..][..8].fill(v);
                 }
                 continue;
             }
-            for k in 0..64 {
-                f[ZIGZAG[k]] = blk[k] as f32 * qt[k] as f32;
-            }
-            let px = idct8x8(&f, basis);
-            for y in 0..8 {
+            // The first 16 in zigzag order are in six rows and columns, and
+            // most blocks have no more. (More such cases gain a few percent
+            // and grow the npm module by 5 KB each.)
+            let px = if blk[16..].iter().fold(0, |any, &v| any | v) == 0 {
+                idct8x8::<16, 6>(blk, qt, basis)
+            } else {
+                idct8x8::<64, 8>(blk, qt, basis)
+            };
+            for (y, px) in px.iter().enumerate() {
                 let row = &mut data[at + y * stride..][..8];
-                for x in 0..8 {
-                    row[x] = (px[y * 8 + x] + 128.0).round().clamp(0.0, 255.0) as u8;
+                for (d, &v) in row.iter_mut().zip(px) {
+                    *d = to_u8(v);
                 }
             }
         }
     }
+}
+
+/// A sample from its level-shifted value: `(v + 128).round()`, clamped. By
+/// hand, as `round` is a call for each value on some targets.
+#[inline(always)]
+fn to_u8(v: f32) -> u8 {
+    let v = (v + 128.0).clamp(0.0, 255.0);
+    let whole = v as i32;
+    (whole + (v - whole as f32 >= 0.5) as i32) as u8
 }
 
 /// Produces one component's samples at full image resolution, one output
@@ -378,11 +416,11 @@ impl Upsampler {
     }
 }
 
-/// `basis[x][u] = C(u) / 2 * cos((2x + 1) u pi / 16)`, the 1-D inverse DCT.
+/// `basis[u][x] = C(u) / 2 * cos((2x + 1) u pi / 16)`, the 1-D inverse DCT.
 fn idct_basis() -> [[f32; 8]; 8] {
     let mut b = [[0f32; 8]; 8];
-    for (x, row) in b.iter_mut().enumerate() {
-        for (u, v) in row.iter_mut().enumerate() {
+    for (u, row) in b.iter_mut().enumerate() {
+        for (x, v) in row.iter_mut().enumerate() {
             let cu = if u == 0 {
                 std::f64::consts::FRAC_1_SQRT_2
             } else {
@@ -395,32 +433,41 @@ fn idct_basis() -> [[f32; 8]; 8] {
     b
 }
 
-/// Separable 8x8 inverse DCT of dequantized natural-order coefficients.
-/// (Measured: this dot-product form beats an "axpy" row form here; zero
-/// coefficient rows are skipped in the first pass.)
-pub(crate) fn idct8x8(f: &[f32; 64], basis: &[[f32; 8]; 8]) -> [f32; 64] {
-    let mut tmp = [0f32; 64];
-    for v in 0..8 {
-        let row = &f[v * 8..][..8];
-        if row.iter().all(|&c| c == 0.0) {
-            continue; // tmp row stays zero
+/// Separable 8x8 inverse DCT of a block (in zigzag order) with its table,
+/// for one whose coefficients from `N` on are zero; the others are in the
+/// first `L` rows and columns.
+///
+/// Decoded pixels depend on the order of these additions: frequencies
+/// upward, rows first. Leaving out zeros does not change a sum.
+#[inline]
+fn idct8x8<const N: usize, const L: usize>(
+    blk: &[i16; 64],
+    qt: &[u16; 64],
+    basis: &[[f32; 8]; 8],
+) -> [[f32; 8]; 8] {
+    let mut scaled = [0f32; 64];
+    for k in 0..N {
+        scaled[k] = blk[k] as f32 * qt[k] as f32;
+    }
+    let mut f = [[0f32; 8]; 8];
+    for k in 0..N {
+        f[ZIGZAG[k] / 8 % 8][ZIGZAG[k] % 8] = scaled[k];
+    }
+    let add = |sum: &mut [f32; 8], by: f32, row: &[f32; 8]| {
+        for (s, &v) in sum.iter_mut().zip(row) {
+            *s += by * v;
         }
-        for x in 0..8 {
-            let mut s = 0f32;
-            for u in 0..8 {
-                s += basis[x][u] * row[u];
-            }
-            tmp[v * 8 + x] = s;
+    };
+    let mut tmp = [[0f32; 8]; 8];
+    for (row, t) in f[..L].iter().zip(&mut tmp) {
+        for u in 0..L {
+            add(t, row[u], &basis[u]);
         }
     }
-    let mut out = [0f32; 64];
-    for x in 0..8 {
-        for y in 0..8 {
-            let mut s = 0f32;
-            for v in 0..8 {
-                s += basis[y][v] * tmp[v * 8 + x];
-            }
-            out[y * 8 + x] = s;
+    let mut out = [[0f32; 8]; 8];
+    for (y, o) in out.iter_mut().enumerate() {
+        for v in 0..L {
+            add(o, basis[v][y], &tmp[v]);
         }
     }
     out
@@ -454,6 +501,84 @@ mod tests {
         (m, s / a.len() as f64)
     }
 
+    /// The inverse DCT as a sum over every coefficient, added up in the
+    /// order that decoded pixels have always depended on.
+    fn plain_idct(f: &[f32; 64]) -> [f32; 64] {
+        let basis = idct_basis();
+        let mut tmp = [0f32; 64];
+        let mut out = [0f32; 64];
+        for i in 0..64 {
+            tmp[i] = (0..8).fold(0.0, |s, u| s + basis[u][i % 8] * f[i / 8 * 8 + u]);
+        }
+        for i in 0..64 {
+            out[i] = (0..8).fold(0.0, |s, v| s + basis[v][i / 8] * tmp[v * 8 + i % 8]);
+        }
+        out
+    }
+
+    #[test]
+    fn idct_gives_exactly_the_plain_sums() {
+        let mut seed = 1u32;
+        let mut next = |n: u32| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) % n
+        };
+        for i in 0..4000 {
+            // Up to each length in zigzag order, with zeros among them.
+            let len = i % 64 + 1;
+            let mut blk = [0i16; 64];
+            for c in &mut blk[..len] {
+                if next(3) > 0 {
+                    *c = next(2047) as i16 - 1023;
+                }
+            }
+            let most = if i % 5 == 0 { 65535 } else { 255 };
+            let qt: [u16; 64] = std::array::from_fn(|_| next(most) as u16 + 1);
+            let mut f = [0f32; 64];
+            for k in 0..64 {
+                f[ZIGZAG[k]] = blk[k] as f32 * qt[k] as f32;
+            }
+            let want = plain_idct(&f);
+            let basis = idct_basis();
+            let mut got = vec![idct8x8::<64, 8>(&blk, &qt, &basis)];
+            if len <= 16 {
+                got.push(idct8x8::<16, 6>(&blk, &qt, &basis));
+            }
+            for g in got {
+                assert_eq!(g.as_flattened(), want, "len {len}");
+            }
+            for v in want {
+                assert_eq!(to_u8(v), (v + 128.0).round().clamp(0.0, 255.0) as u8, "{v}");
+            }
+        }
+        // Around every half, where rounding turns.
+        for half in -260..=260 {
+            let v = half as f32 / 2.0;
+            for v in [v.next_down(), v, v.next_up()] {
+                assert_eq!(to_u8(v), (v + 128.0).round().clamp(0.0, 255.0) as u8, "{v}");
+            }
+        }
+    }
+
+    #[test]
+    fn ycc_row_follows_its_formula() {
+        let ramp: Vec<u8> = (0..=255).collect();
+        for y in [0u8, 1, 77, 128, 254, 255] {
+            for cb in 0..=255u8 {
+                // Lengths that leave a rest of the 16 pixels at a time.
+                let n = 256 - cb as usize % 17;
+                let mut out = vec![[0; 3]; n];
+                ycc_row(&vec![y; n], &vec![cb; n], &ramp[..n], &mut out);
+                for (cr, px) in out.iter().enumerate() {
+                    let (b, r) = (cb as i32 - 128, cr as i32 - 128);
+                    let add = |v: i32| (y as i32 + ((v + (1 << 15)) >> 16)).clamp(0, 255) as u8;
+                    let want = [91881 * r, -22554 * b - 46802 * r, 116130 * b].map(add);
+                    assert_eq!(*px, want, "{y} {cb} {cr}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn idct_inverts_the_forward_dct() {
         let mut px = [0f32; 64];
@@ -469,7 +594,7 @@ mod tests {
         for i in 0..64 {
             f[i] = px[i] * s[i];
         }
-        let back = idct8x8(&f, &idct_basis());
+        let back = plain_idct(&f);
         for i in 0..64 {
             assert!(
                 (back[i] - orig[i]).abs() < 1e-2,
