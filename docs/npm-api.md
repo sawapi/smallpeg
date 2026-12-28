@@ -63,13 +63,19 @@ white.
 
 - `quality`: integer 1 to 100, default 80.
 - `fullColor`: keep chroma at full resolution (4:4:4) instead of halving
-  it (4:2:0). Sharper colored text and lines, larger files. Default false.
+  it (4:2:0). Default false. Worth turning on for screenshots, charts and
+  pages with colored text or lines: they come out sharper, and from about
+  quality 80 up often smaller than 4:2:0 files that look as good. At the
+  same `quality` the file is larger. For most photos leave it off.
 - `iccProfile`: the bytes of an ICC color profile to embed. Without one,
   the pixels are read as sRGB. When they come from `decode`, pass what
   [`iccProfile`](#iccprofilejpeg) returns for the same JPEG. Do not pass
   it with pixels read from a canvas, which the browser has already
   converted (to sRGB by default), or with color turned to gray. Empty, or over
   16,707,345 bytes (more than a JPEG holds), is a `RangeError`.
+
+For a gray image pass 1 channel instead of the same value three times:
+the file is 1 to 7% smaller and encoding takes less time and memory.
 
 ## `optimize(jpeg, options?)`
 
@@ -182,6 +188,29 @@ with the same aspect ratio. Never enlarges.
   state: in Node restart the process, and in the browser
   prefer the [worker](#in-a-web-worker), which stops itself and can be
   replaced.
+
+## Memory
+
+The module's memory grows to what its largest call took, and stays that
+size for as long as the module is loaded. Per pixel of the image, besides
+your own buffers, that is about:
+
+| Call | Bytes per pixel | 12-megapixel photo |
+|---|---|---|
+| `decode` | 3 | 37 MB |
+| `optimize` | 6 | 70 MB |
+| `encode`, gray | 7 | 85 MB |
+| `encode` | 12 | 145 MB |
+| `encode` with `fullColor` | 22 | 265 MB |
+
+To give the memory back, run the call in a [worker](#in-a-web-worker) and
+terminate it, or in Node in a process or worker thread of its own.
+
+## Content security policy
+
+On a page with a content security policy, the browser compiles
+WebAssembly only if `script-src` allows `'wasm-unsafe-eval'`. Unlike
+`'unsafe-eval'`, it does not allow JavaScript's `eval`.
 
 ## In a Web Worker
 

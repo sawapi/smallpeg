@@ -22,6 +22,8 @@ entries before it record development that preceded publication.
 - `Encoder` writes the quantization table once when luma and chroma share
   it, as they do by default with chroma subsampling up to quality 60, and
   for some images above: 69 bytes less, 1 to 2% of a small thumbnail.
+- `encode_cmyk` takes less memory, with the same output: 18 bytes per pixel
+  instead of 21 for YCCK with 4:2:0, and 26 instead of 28 otherwise.
 - `optimize_jpeg`, `optimize_jpeg_baseline` and `upright_jpeg` take JPEGs
   with any component ids, such as the letters R, G, B of files coded in
   RGB. They were refused, because the ids used to be rewritten.

@@ -37,6 +37,23 @@ With 4:4:4 sampling and the `Photo` preset, chroma steps are coarsened
 automatically, since full-resolution chroma otherwise spends bits the eye
 does not see.
 
+## Chroma subsampling
+
+`Sampling::S420` (default) halves the color resolution, `Sampling::S444`
+keeps it. At the same quality setting 4:4:4 files are larger, but they
+also look better, so compare sizes at equal quality. Measured that way
+with SSIMULACRA2:
+
+- Screenshots, charts and pages with colored text or thin colored lines:
+  4:4:4 is often the smaller one from about quality 80 up. At 90, 23 of 35
+  such pages were smaller, by up to 40%; pages with little color were up to
+  13% larger.
+- Photographs and scans: 4:2:0 is usually the smaller one, and so it is for
+  nearly everything at quality 60 and below.
+
+Gray images belong in `encode_gray`: passed as RGB, documents came out 1
+to 7% larger.
+
 ## Deringing
 
 JPEG compression makes the pixels around sharp edges overshoot (ringing),

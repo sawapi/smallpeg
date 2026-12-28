@@ -113,7 +113,8 @@ pub(crate) fn interleave_order(
     mcu_w: usize,
     mcu_h: usize,
 ) -> Vec<(usize, usize)> {
-    let mut order = Vec::new();
+    let per_mcu: usize = comps.iter().map(|c| c.h as usize * c.v as usize).sum();
+    let mut order = Vec::with_capacity(mcu_w * mcu_h * per_mcu);
     for my in 0..mcu_h {
         for mx in 0..mcu_w {
             for (ci, c) in comps.iter().enumerate() {

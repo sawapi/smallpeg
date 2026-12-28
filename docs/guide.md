@@ -19,6 +19,11 @@ let jpeg = Encoder::new(85)                // quality 1..=100
 let gray = Encoder::new(85).encode_gray(&luma, width, height);
 ```
 
+For screenshots, charts and colored text at quality 80 and up, try
+`Sampling::S444`
+([why](encoder.md#chroma-subsampling)). Pass gray images to `encode_gray`,
+not as RGB with three equal values.
+
 `encode_rgb` takes `width * height * 3` bytes, `encode_gray` one byte per
 pixel. A buffer whose length does not match, or a width or height of 0 or
 above 65535, panics.
