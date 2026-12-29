@@ -3,12 +3,12 @@
 Notable changes per version. 0.13.0 is the first published release; the
 entries before it record development that preceded publication.
 
-## Unreleased
+## 0.20.0
 
 - npm: a command. `npx smallpeg photo.jpg -o smaller.jpg` makes a JPEG
   smaller without changing a pixel; `--quality`, `--max-width` and
   `--max-height` encode it again.
-- The npm package is about 45% smaller, 216 KB to download and 0.6 MB
+- The npm package is about 43% smaller, 218 KB to download and 0.6 MB
   installed: Node and the browser share their `.wasm` files, in `web/` and
   `jxl-web/`.
 - `Encoder` makes documents and screenshots about 1.6% smaller at the
@@ -35,16 +35,16 @@ entries before it record development that preceded publication.
 - Small images take much less time, with the same output: `Encoder` and
   `optimize_jpeg` take about half the time for a 160x120 thumbnail.
   Building the Huffman tables was most of the work.
-- npm: the first `encode` after loading takes about 30% less time, and
-  later ones about 10% less.
+- npm: the first `encode` after loading takes 15 to 35% less time, and
+  later ones 5 to 20% less, more for small images.
 - `encode_cmyk` takes less memory, with the same output: 18 bytes per pixel
   instead of 21 for YCCK with 4:2:0, and 26 instead of 28 otherwise.
 - `optimize_jpeg`, `optimize_jpeg_baseline` and `upright_jpeg` take JPEGs
   with any component ids, such as the letters R, G, B of files coded in
   RGB. They were refused, because the ids used to be rewritten.
 - `upright_jpeg` turns images whose EXIF orientation comes after the frame
-  header, as browsers and macOS do, and `jpeg_info` reports it. Such a
-  file came out lying on its side.
+  header, as browsers and macOS do, and `jpeg_info` and `jpeg_to_jxl`
+  read it. Such a file came out lying on its side.
 
 ## 0.19.0
 

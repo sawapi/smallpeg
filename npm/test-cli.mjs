@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { decode, encode, iccProfile, info } from "smallpeg";
 
 const dir = mkdtempSync(join(tmpdir(), "smallpeg-cli-"));
@@ -73,7 +73,7 @@ try {
 
   // Through pipes: only the JPEG on standard output.
   const piped = (stdin, ...args) => spawnSync(process.execPath, [command, ...args], { cwd: dir, input: stdin });
-  for (const args of [["in.jpg", "-o", "-"], ["-", "-o", "-"], ...(windows ? [] : [["in.jpg", "-o", "/dev/stdout"]])]) {
+  for (const args of [["in.jpg", "-o", "-"], ["-", "-o", "-"], ...(windows ? [] : [["in.jpg", "-o", "/dev/stdout"], ["in.jpg", "-o", "/dev/fd/1"]])]) {
     const r = piped(input, ...args);
     assert.equal(r.status, 0, `${r.stderr}`);
     assert.ok(r.stdout.equals(same), `${args}`);
@@ -94,6 +94,17 @@ try {
     assert.ok(readFileSync(at("later.jpg")).equals(same));
     assert.ok(readFileSync(at("link.jpg")).equals(same));
   }
+
+  // Two processes with the same id (containers sharing a directory) do not
+  // meet in a temporary file, one left behind included.
+  const sameId = at("same-id.mjs");
+  writeFileSync(sameId, `Object.defineProperty(process, "pid", { value: 7 });`);
+  writeFileSync(at(".smallpeg-7.tmp"), "left behind");
+  const seven = spawnSync(process.execPath, ["--import", pathToFileURL(sameId).href, command, "in.jpg", "-o", "seven.jpg"], { cwd: dir, encoding: "utf8" });
+  assert.equal(seven.status, 0, seven.stderr);
+  assert.ok(readFileSync(at("seven.jpg")).equals(same));
+  assert.equal(readFileSync(at(".smallpeg-7.tmp"), "utf8"), "left behind");
+  rmSync(at(".smallpeg-7.tmp"));
 
   // Mistakes: one line, and nothing written.
   writeFileSync(at("text.jpg"), "not a JPEG");

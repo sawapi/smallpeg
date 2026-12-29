@@ -170,7 +170,7 @@ pub struct JpegInfo {
 
 /// Read a JPEG's frame header without decoding anything: walks the
 /// marker segments up to the SOF, and on to the first scan if the EXIF
-/// orientation has not come by then, and allocates nothing.
+/// orientation has not come by then.
 ///
 /// Meant as a cheap probe before [`decode_jpeg`](crate::decode_jpeg),
 /// [`decode_cmyk`](crate::decode_cmyk) or [`optimize_jpeg`] on untrusted
@@ -316,8 +316,7 @@ pub(crate) struct Parsed {
     pub(crate) meta: Vec<core::ops::Range<usize>>,
     /// Byte ranges of DQT segments (marker included).
     pub(crate) dqt: Vec<core::ops::Range<usize>>,
-    /// Offset of the SOF marker: APPn segments before it are the ones
-    /// `jpeg_info` and viewers read.
+    /// Offset of the SOF marker.
     pub(crate) frame_at: usize,
     /// Offset of the first SOS marker.
     pub(crate) scan_at: usize,
@@ -1410,10 +1409,10 @@ fn reencode(data: &[u8], p: Parsed, allow_progressive: bool) -> Vec<u8> {
 
 /// The non-image segments of re-encoded output, by where they go.
 ///
-/// Readers treat APPn/COM segments differently by position: header probes
-/// (and this crate's `jpeg_info`) stop at the frame header, common decoders
-/// collect markers up to the first scan, and markers between scans are
-/// rarely read. So each segment stays on its side of those two points.
+/// Readers treat APPn/COM segments differently by position: some header
+/// probes stop at the frame header, common decoders (and this crate's
+/// `jpeg_info`) collect markers up to the first scan, and markers between
+/// scans are rarely read. So each segment stays on its side of those two points.
 pub(crate) struct Placed {
     /// SOI, the APPn/COM segments before the frame header, and every DQT.
     pub(crate) head: Vec<u8>,
