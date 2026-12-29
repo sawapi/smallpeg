@@ -41,7 +41,7 @@
 //! space conventions mainstream decoders use and their default
 //! interpolating chroma upsampling; [`decode_cmyk`] does the same for
 //! four-component files without color conversion (see below). Both take
-//! untrusted input and return `None` rather than panic.
+//! untrusted input and return an [`Error`] rather than panic.
 //!
 //! # Example
 //!
@@ -60,7 +60,7 @@
 //! assert!(small.len() < jpeg.len());
 //!
 //! // Shrink an existing JPEG without touching its pixels:
-//! if let Some(opt) = smallpeg::optimize_jpeg(&jpeg) {
+//! if let Ok(opt) = smallpeg::optimize_jpeg(&jpeg) {
 //!     assert!(opt.len() <= jpeg.len());
 //! }
 //! ```
@@ -109,7 +109,7 @@
 //! The encoding and resizing entry points take the pixel buffer and its
 //! dimensions as separate arguments, and panic when they disagree — see the
 //! `# Panics` section on each. [`optimize_jpeg`], [`upright_jpeg`] and the
-//! decoders take untrusted bytes instead and never panic: they return `None` for anything
+//! decoders take untrusted bytes instead and never panic: they return an [`Error`] for anything
 //! they cannot handle safely. Memory follows the declared frame size,
 //! not the file size, so for untrusted input check [`jpeg_info`] or pass
 //! [`Limits`] with a pixel budget to the `_with` variants.
@@ -125,6 +125,7 @@ mod dct;
 mod decode;
 mod dering;
 mod document;
+mod error;
 mod huffman;
 #[cfg(feature = "jxl")]
 mod jxl;
@@ -142,6 +143,7 @@ mod upright;
 
 pub use cmyk::{AdobeTransform, CmykImage, decode_cmyk, decode_cmyk_with};
 pub use decode::{DecodedImage, decode_jpeg, decode_jpeg_with};
+pub use error::Error;
 #[cfg(feature = "jxl")]
 pub use jxl::{JxlOptions, JxlOutput, jpeg_to_jxl, jpeg_to_jxl_with};
 pub use meta::{apply_orientation, jpeg_icc_profile, strip_metadata};
@@ -1344,14 +1346,14 @@ mod meta_tests {
                     let tag = format!("q{q} {preset:?} prog={prog}");
                     let g = mk().encode_gray(&gray, w, h);
                     assert_symbols_in_range(&g, &format!("gray {tag}"));
-                    assert!(optimize_jpeg(&g).is_some(), "gray {tag}");
+                    assert!(optimize_jpeg(&g).is_ok(), "gray {tag}");
                     let c = mk().sampling(Sampling::S444).encode_rgb(&rgb, w, h);
                     assert_symbols_in_range(&c, &format!("rgb {tag}"));
-                    assert!(optimize_jpeg(&c).is_some(), "rgb {tag}");
+                    assert!(optimize_jpeg(&c).is_ok(), "rgb {tag}");
                     for adobe in [None, Some(AdobeTransform::Ycck)] {
                         let k = mk().encode_cmyk(&cmyk, w, h, adobe);
                         assert_symbols_in_range(&k, &format!("cmyk {adobe:?} {tag}"));
-                        assert!(decode_cmyk(&k).is_some(), "cmyk {adobe:?} {tag}");
+                        assert!(decode_cmyk(&k).is_ok(), "cmyk {adobe:?} {tag}");
                     }
                 }
             }
@@ -1446,7 +1448,7 @@ mod parallel_tests {
                                 .encode_rgb(&rgb, w, h)
                         };
                         let one = enc(1);
-                        assert!(decode_jpeg(&one).is_some(), "{w}x{h} undecodable");
+                        assert!(decode_jpeg(&one).is_ok(), "{w}x{h} undecodable");
                         for t in [2, 3, 8, 0, usize::MAX] {
                             assert!(
                                 one == enc(t),

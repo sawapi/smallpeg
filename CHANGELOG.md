@@ -5,6 +5,13 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+- **Breaking (Rust):** functions that read a JPEG say why they refuse one.
+  They return `Result<_, Error>` instead of `Option<_>`, where `Error` is
+  `NotJpeg`, `Damaged`, `Unsupported` or `TooLarge`: `decode_jpeg`,
+  `decode_cmyk`, `optimize_jpeg`, `optimize_jpeg_baseline`, `upright_jpeg`
+  and `jpeg_to_jxl`, their `_with` variants, `strip_metadata` and
+  `jpeg_info`. Which files are refused has not changed. For the old
+  behavior, add `.ok()`. The npm package is as before.
 - `optimize_jpeg`, `optimize_jpeg_baseline` and `upright_jpeg` refuse a file
   without a quantization table for one of its components. Some decoders open
   such a file when no scan codes that component, but not what came out.

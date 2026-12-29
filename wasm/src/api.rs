@@ -155,16 +155,17 @@ pub fn optimize(jpeg: &[u8], baseline: bool) -> Option<Vec<u8>> {
     } else {
         smallpeg::optimize_jpeg(jpeg)
     }
+    .ok()
 }
 
 #[wasm_bindgen]
 pub fn upright(jpeg: &[u8]) -> Option<Vec<u8>> {
-    smallpeg::upright_jpeg(jpeg)
+    smallpeg::upright_jpeg(jpeg).ok()
 }
 
 #[wasm_bindgen]
 pub fn strip_metadata(jpeg: &[u8]) -> Option<Vec<u8>> {
-    smallpeg::strip_metadata(jpeg)
+    smallpeg::strip_metadata(jpeg).ok()
 }
 
 #[wasm_bindgen]
@@ -174,7 +175,7 @@ pub fn icc_profile(jpeg: &[u8]) -> Option<Vec<u8>> {
 
 #[wasm_bindgen]
 pub fn info(jpeg: &[u8]) -> Option<JpegInfo> {
-    smallpeg::jpeg_info(jpeg).map(|i| JpegInfo {
+    smallpeg::jpeg_info(jpeg).ok().map(|i| JpegInfo {
         width: i.width,
         height: i.height,
         components: i.components,
@@ -185,7 +186,7 @@ pub fn info(jpeg: &[u8]) -> Option<JpegInfo> {
 
 #[wasm_bindgen]
 pub fn decode(jpeg: &[u8]) -> Option<Image> {
-    smallpeg::decode_jpeg(jpeg).map(|d| Image {
+    smallpeg::decode_jpeg(jpeg).ok().map(|d| Image {
         width: d.width,
         height: d.height,
         channels: d.channels,

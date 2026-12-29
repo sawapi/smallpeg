@@ -66,10 +66,10 @@ fn main() {
         );
     });
     time("optimize", runs, || {
-        black_box(smallpeg::optimize_jpeg(black_box(&baseline)));
+        let _ = black_box(smallpeg::optimize_jpeg(black_box(&baseline)));
     });
     time("decode", runs, || {
-        black_box(smallpeg::decode_jpeg(black_box(&progressive)));
+        let _ = black_box(smallpeg::decode_jpeg(black_box(&progressive)));
     });
     time("resize", runs, || {
         black_box(smallpeg::resize_rgb_linear(
