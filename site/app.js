@@ -465,17 +465,19 @@ function openCompare() {
   $("cmpOrigSize").textContent = $("sizeBefore").textContent;
   $("cmpOutSize").textContent = $("sizeAfter").textContent;
   cmp.hidden = false;
+  // Tab stays in the view: nothing behind it takes focus or is read out.
+  for (const el of document.body.children) if (el !== cmp) el.inert = true;
   document.body.style.overflow = "hidden";
   cmpLayout();
   $("cmpHandle").focus();
 }
 function closeCompare() {
   cmp.hidden = true;
+  for (const el of document.body.children) el.inert = false;
   document.body.style.overflow = "";
   cs.opener?.focus();
 }
-$("expand").addEventListener("pointerdown", (e) => e.stopPropagation());
-$("expand").addEventListener("click", (e) => { e.stopPropagation(); openCompare(); });
+$("expand").addEventListener("click", openCompare);
 $("cmpClose").addEventListener("click", closeCompare);
 cmp.querySelectorAll("[data-zoom]").forEach((b) => b.addEventListener("click", () => {
   if (b.dataset.zoom === "fit") { cs.fit = true; cmpLayout(); } else cmpZoom(Number(b.dataset.zoom));
@@ -536,8 +538,7 @@ function hold(on) {
 }
 peek.addEventListener("pointerdown", (e) => { peek.setPointerCapture(e.pointerId); hold(true); });
 for (const ev of ["pointerup", "pointercancel"]) peek.addEventListener(ev, () => hold(false));
-// Not for the expand button inside it, which has its own Enter and Space.
-peek.addEventListener("keydown", (e) => { if (e.target !== peek) return; if (e.key === " " || e.key === "Enter") { e.preventDefault(); hold(true); } });
+peek.addEventListener("keydown", (e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); hold(true); } });
 peek.addEventListener("keyup", () => hold(false));
 peek.addEventListener("blur", () => hold(false));
 

@@ -294,7 +294,8 @@ h2 { margin: 0; font-size: clamp(1.7rem, 3.4vw, 2.3rem); letter-spacing: -.025em
 /* smallpeg additions */
 .brand .mark rect.c { fill: var(--on-accent); }
 .nav nav a.ext { color: var(--text); font-weight: 550; }
-.peek { position: relative; flex: 1 1 0; min-height: 120px; margin: 0 0 12px; border-radius: 10px; overflow: hidden; background: transparent; touch-action: none; user-select: none; -webkit-user-select: none; cursor: pointer; }
+.preview { position: relative; flex: 1 1 0; min-height: 120px; margin: 0 0 14px; }
+.peek { position: absolute; inset: 0; margin: 0; border-radius: 10px; overflow: hidden; background: transparent; touch-action: none; user-select: none; -webkit-user-select: none; cursor: pointer; }
 /* Show HDR photos (a gain map) at normal brightness, as the output is. */
 .peek img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; -webkit-user-drag: none; dynamic-range-limit: standard; }
 .peek img.orig { visibility: hidden; }
@@ -304,10 +305,9 @@ h2 { margin: 0; font-size: clamp(1.7rem, 3.4vw, 2.3rem); letter-spacing: -.025em
 /* The browser can't show the result: the original stands in for it. */
 .peek.no-preview { cursor: default; }
 .peek.no-preview img.orig { visibility: visible; }
-.peek.no-preview img.out, .peek.no-preview .expand { display: none; }
+.peek.no-preview img.out, .peek.no-preview + .expand { display: none; }
 .peek:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 2px; }
 .done { justify-content: flex-start; overflow: hidden; padding: 14px; }
-.done .peek { margin-bottom: 14px; }
 .done .saving { margin: 0 0 8px; }
 .done .saving span#pct { font-size: 2.2rem; }
 .done .bars { gap: 5px; }
