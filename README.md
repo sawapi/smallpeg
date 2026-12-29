@@ -15,6 +15,24 @@ WebAssembly in Node and the browser.
 [npm package](https://www.npmjs.com/package/smallpeg) ·
 [Changelog](https://github.com/sawapi/smallpeg/blob/main/CHANGELOG.md)
 
+## When to use it
+
+smallpeg does one job: making JPEG files small. It fits when you want to
+
+- shrink JPEGs you already have without changing a pixel,
+- compress photos in the browser, before upload or without uploading them
+  at all,
+- write small JPEGs without adding a C library or any other dependency.
+
+Something else fits better when you
+
+- work with many formats, such as PNG, WebP and AVIF: use a general image
+  library,
+- need the shortest encoding time: smallpeg spends extra time on making the
+  file smaller,
+- need to process an image in pieces: smallpeg holds the whole image in
+  memory.
+
 ## Install
 
 ```sh
