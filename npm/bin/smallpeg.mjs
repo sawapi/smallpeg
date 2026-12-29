@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { chmodSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { chmodSync, lstatSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { buffer } from "node:stream/consumers";
 import { parseArgs } from "node:util";
 import { applyOrientation, decode, encode, fitWithin, iccProfile, info, optimize, resize } from "../dist/node.mjs";
 
@@ -8,6 +9,8 @@ const usage = `smallpeg - make a JPEG smaller
 
 usage:
   smallpeg <in.jpg> -o <out.jpg> [options]
+
+A - in place of a file is standard input or output.
 
 Without options, not a pixel changes and the metadata is kept. With any of
 these the image is encoded again, upright, without its metadata except the
@@ -61,7 +64,10 @@ function writeReplacing(path, data) {
   let target = path;
   try {
     target = realpathSync(path);
-  } catch {}
+  } catch {
+    // A symlink to a file that is not there yet: nothing to protect.
+    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return writeFileSync(path, data);
+  }
   let mode;
   try {
     const stat = statSync(target);
@@ -71,7 +77,7 @@ function writeReplacing(path, data) {
   } catch (e) {
     if (e.code !== "ENOENT") throw e;
   }
-  const tmp = join(dirname(target), `.${basename(target)}.smallpeg-${process.pid}.tmp`);
+  const tmp = join(dirname(target), `.smallpeg-${process.pid}.tmp`);
   try {
     writeFileSync(tmp, data, { flag: "wx", flush: true });
     if (mode !== undefined) chmodSync(tmp, mode);
@@ -80,6 +86,13 @@ function writeReplacing(path, data) {
     rmSync(tmp, { force: true });
     throw e;
   }
+}
+
+function writeStdout(data) {
+  return new Promise((resolve, reject) => {
+    process.stdout.on("error", reject);
+    process.stdout.write(data, (e) => (e ? reject(e) : resolve()));
+  });
 }
 
 function encodeAgain(jpeg, quality = 80, maxWidth = 65535, maxHeight = 65535) {
@@ -91,7 +104,7 @@ function encodeAgain(jpeg, quality = 80, maxWidth = 65535, maxHeight = 65535) {
   return encode(image, { quality, iccProfile: iccProfile(jpeg) });
 }
 
-function main() {
+async function main() {
   const { values, positionals } = parse(process.argv.slice(2));
   if (values.help || process.argv.length === 2) {
     console.log(usage);
@@ -110,7 +123,7 @@ function main() {
   const maxHeight = integer(values, "max-height", 65535);
   const again = (quality ?? maxWidth ?? maxHeight) !== undefined;
 
-  const input = readFileSync(positionals[0]);
+  const input = positionals[0] === "-" ? await buffer(process.stdin) : readFileSync(positionals[0]);
   let output = again ? encodeAgain(input, quality, maxWidth, maxHeight) : optimize(input);
   if (!output) {
     const what = !info(input) ? "not a JPEG smallpeg can read" : "a kind of JPEG smallpeg cannot handle";
@@ -125,17 +138,21 @@ function main() {
       note = "; already as small as it gets, copied as it is";
     }
   }
-  writeReplacing(values.output, output);
+  // The result on standard output leaves the line below to standard error.
+  const toStdout = values.output === "-" || values.output === "/dev/stdout";
+  if (toStdout) await writeStdout(output);
+  else writeReplacing(values.output, output);
   const change = (output.length / input.length - 1) * 100;
-  const percent = `${change > 0 ? "+" : ""}${change.toFixed(1)}%`;
-  console.log(`${input.length} -> ${output.length} bytes (${percent})${note}`);
+  const percent = `${change > 0 ? "+" : ""}${change.toFixed(1).replace(/^-0\.0$/, "0.0")}%`;
+  (toStdout ? console.error : console.log)(`${input.length} -> ${output.length} bytes (${percent})${note}`);
 }
 
 try {
-  main();
+  await main();
 } catch (e) {
   // A file that cannot be read or written, too, takes one line.
-  if (!(e instanceof Failure) && !(typeof e?.code === "string" && e.syscall)) throw e;
+  const file = typeof e?.code === "string" && (e.syscall || e.code === "ERR_FS_FILE_TOO_LARGE");
+  if (!(e instanceof Failure) && !file) throw e;
   console.error(`smallpeg: ${e.message}`);
   process.exitCode = 1;
 }

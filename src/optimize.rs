@@ -169,8 +169,8 @@ pub struct JpegInfo {
 }
 
 /// Read a JPEG's frame header without decoding anything: walks the
-/// marker segments up to the SOF (picking up the EXIF orientation on the
-/// way) and allocates nothing.
+/// marker segments up to the SOF, and on to the first scan if the EXIF
+/// orientation has not come by then, and allocates nothing.
 ///
 /// Meant as a cheap probe before [`decode_jpeg`](crate::decode_jpeg),
 /// [`decode_cmyk`](crate::decode_cmyk) or [`optimize_jpeg`] on untrusted
@@ -185,7 +185,7 @@ pub fn jpeg_info(data: &[u8]) -> Option<JpegInfo> {
     }
     let mut pos = 2usize;
     let mut orientation = None;
-    loop {
+    let frame = loop {
         let (marker, after) = next_marker(data, pos)?;
         match marker {
             0x01 | 0xD0..=0xD7 => {
@@ -207,18 +207,50 @@ pub fn jpeg_info(data: &[u8]) -> Option<JpegInfo> {
         }
         if (0xC0..=0xC2).contains(&marker) {
             let f = parse_sof(&data[after + 2..after + seg_len])?;
-            return Some(JpegInfo {
+            pos = after + seg_len;
+            break JpegInfo {
                 width: f.width as u32,
                 height: f.height as u32,
                 components: f.comps.len() as u8,
                 progressive: marker == 0xC2,
-                orientation: orientation.unwrap_or(1),
-            });
+                orientation: 1,
+            };
         }
         if marker == 0xE1 && orientation.is_none() {
             orientation = crate::meta::exif_orientation(&data[after + 2..after + seg_len]);
         }
         pos = after + seg_len;
+    };
+    Some(JpegInfo {
+        orientation: orientation
+            .or_else(|| orientation_before_scan(data, pos))
+            .unwrap_or(1),
+        ..frame
+    })
+}
+
+/// The first EXIF orientation from `pos`, just after the frame header, to
+/// the first scan: viewers apply it as they do an earlier one. The frame is
+/// known by then, so damage or the end of the data only ends the search.
+fn orientation_before_scan(data: &[u8], mut pos: usize) -> Option<u8> {
+    loop {
+        let (marker, after) = next_marker(data, pos)?;
+        match marker {
+            0x01 | 0xD0..=0xD7 => {
+                pos = after;
+                continue;
+            }
+            0xD8..=0xDA => return None,
+            _ => {}
+        }
+        let len = u16::from_be_bytes(data.get(after..after + 2)?.try_into().ok()?) as usize;
+        let payload = data.get(after + 2..after + len)?;
+        if marker == 0xE1
+            && let Some(o) = crate::meta::exif_orientation(payload)
+        {
+            return Some(o);
+        }
+        pos = after + len;
     }
 }
 
@@ -2042,8 +2074,8 @@ mod tests {
 
     #[test]
     fn late_metadata_keeps_its_place() {
-        // An EXIF orientation of 6 after the frame header (which header
-        // readers never see) must not move ahead of it, and a comment
+        // An EXIF orientation of 6 after the frame header must not move
+        // ahead of it, where other readers might see it, and a comment
         // after the first scan stays after the scans.
         let exif: Vec<u8> = [
             &b"Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06"[..],
@@ -2062,12 +2094,12 @@ mod tests {
                 .map(|p| p + first + 2)
                 .unwrap_or(j.len() - 2);
             let j = insert(&j, second, 0xFE, b"late");
-            assert_eq!(jpeg_info(&j).unwrap().orientation, 1);
+            assert_eq!(jpeg_info(&j).unwrap().orientation, 6);
             for out in [
                 optimize_jpeg(&j).unwrap(),
                 optimize_jpeg_baseline(&j).unwrap(),
             ] {
-                assert_eq!(jpeg_info(&out).unwrap().orientation, 1, "prog={prog}");
+                assert_eq!(jpeg_info(&out).unwrap().orientation, 6, "prog={prog}");
                 let sof = find(&out, &[0xFF, 0xC0])
                     .or(find(&out, &[0xFF, 0xC2]))
                     .unwrap();

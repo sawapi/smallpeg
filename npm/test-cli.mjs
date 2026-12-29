@@ -71,6 +71,30 @@ try {
   assert.ok(statSync(at("self.jpg")).size < input.length);
   if (!windows) assert.equal(statSync(at("self.jpg")).mode & 0o777, 0o600);
 
+  // Through pipes: only the JPEG on standard output.
+  const piped = (stdin, ...args) => spawnSync(process.execPath, [command, ...args], { cwd: dir, input: stdin });
+  for (const args of [["in.jpg", "-o", "-"], ["-", "-o", "-"], ...(windows ? [] : [["in.jpg", "-o", "/dev/stdout"]])]) {
+    const r = piped(input, ...args);
+    assert.equal(r.status, 0, `${r.stderr}`);
+    assert.ok(r.stdout.equals(same), `${args}`);
+    assert.match(`${r.stderr}`, /^\d+ -> \d+ bytes \(.*\n$/);
+  }
+  assert.match(works("in.jpg", "-o", "out.jpg"), /bytes/);
+  assert.ok(!existsSync(at("-")));
+  const bad = piped("not a JPEG", "-", "-o", "-");
+  assert.deepEqual([bad.status, bad.stdout.length], [1, 0]);
+
+  // A name as long as file names can be, and a symlink to a file that is
+  // not there yet.
+  const long = `${"a".repeat(251)}.jpg`;
+  if (!windows) {
+    works("in.jpg", "-o", long);
+    symlinkSync("later.jpg", at("link.jpg"));
+    works("in.jpg", "-o", "link.jpg");
+    assert.ok(readFileSync(at("later.jpg")).equals(same));
+    assert.ok(readFileSync(at("link.jpg")).equals(same));
+  }
+
   // Mistakes: one line, and nothing written.
   writeFileSync(at("text.jpg"), "not a JPEG");
   fails(/say where to write/, "in.jpg");

@@ -37,6 +37,9 @@ entries before it record development that preceded publication.
 - `optimize_jpeg`, `optimize_jpeg_baseline` and `upright_jpeg` take JPEGs
   with any component ids, such as the letters R, G, B of files coded in
   RGB. They were refused, because the ids used to be rewritten.
+- `upright_jpeg` turns images whose EXIF orientation comes after the frame
+  header, as browsers and macOS do, and `jpeg_info` reports it. Such a
+  file came out lying on its side.
 
 ## 0.19.0
 

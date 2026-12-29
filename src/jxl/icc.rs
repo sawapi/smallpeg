@@ -1,7 +1,7 @@
 //! The color profile in the codestream.
 
 use super::bits::Bits;
-use super::entropy::{Tokens, write_histograms};
+use super::entropy::{Tokens, hybrid, write_histograms_of};
 
 /// Whether a profile says what the colors of an image with `channels`
 /// channels are, in a way decoders can use. For a JPEG they ignore one
@@ -138,8 +138,11 @@ pub(super) fn write_icc(w: &mut Bits, icc: &[u8]) {
     let plain = coded(&stream(icc, &[]));
     let curves = curves(icc);
     if !curves.is_empty() {
-        let predicted = coded(&stream(icc, &curves));
-        if predicted.len() < plain.len() {
+        let predicted = stream(icc, &curves);
+        // libjxl refuses a stream 64 KB longer than its profile.
+        let fits = predicted.len() <= icc.len() + (1 << 16);
+        let predicted = coded(&predicted);
+        if fits && predicted.len() < plain.len() {
             return w.append(&predicted);
         }
     }
@@ -257,7 +260,23 @@ fn coded(stream: &[u8]) -> Bits {
     }
     let mut w = Bits::default();
     w.u64(stream.len() as u64);
-    let code = write_histograms(&mut w, 41, tokens.iter().copied());
+    let mut hists = vec![vec![0u32; 48]; 41];
+    for &(c, v) in &tokens {
+        hists[c as usize][hybrid(v).0] += 1;
+    }
+    if stream.len() >= 1 << 16 {
+        // libjxl refuses a profile that takes less than 1/256 of its bytes
+        // up to any multiple of 64 KB, so no symbol may cost next to
+        // nothing: another one takes a share of a code that has just one.
+        for h in &mut hists {
+            let total: u32 = h.iter().sum();
+            let top = (0..h.len()).max_by_key(|&i| h[i]).unwrap_or(0);
+            if total > 0 && h[top] > total - total / 32 {
+                h[if top == 0 { 1 } else { 0 }] += total / 32 + 1;
+            }
+        }
+    }
+    let code = write_histograms_of(&mut w, hists);
     code.put_all(&mut w, tokens.iter().copied());
     w
 }
@@ -397,6 +416,30 @@ mod tests {
         for len in [0, 5, 128, 129, 300] {
             let icc = vec![7; len];
             assert_eq!(rebuild(&stream(&icc, &curves(&icc))), icc);
+        }
+    }
+
+    #[test]
+    fn large_profiles_stay_within_what_decoders_accept() {
+        // libjxl refuses a profile that takes less than 1/256 of its bytes,
+        // or whose stream is 64 KB longer than it.
+        let mut line = test_profile(b"RGB ", 300);
+        for t in 0..3 {
+            let e = 132 + 12 * (3 + t);
+            line[e + 4..e + 8].copy_from_slice(&300u32.to_be_bytes());
+            line[e + 8..e + 12].copy_from_slice(&(12 + 131070u32).to_be_bytes());
+        }
+        line.extend(b"curv\0\0\0\0\0\0\xFF\xFF");
+        line.extend((0..65535u16).flat_map(|i| i.to_be_bytes()));
+        let len = line.len() as u32;
+        line[..4].copy_from_slice(&len.to_be_bytes());
+        assert_eq!(curves(&line).len(), 1);
+        for icc in [line, test_profile(b"RGB ", 600_000)] {
+            assert!(describes(&icc, 3));
+            let mut w = Bits::default();
+            write_icc(&mut w, &icc);
+            assert!(w.len() / 8 > icc.len() / 256, "{} bits", w.len());
+            assert!(w.len() / 8 < icc.len() / 64, "{} bits", w.len());
         }
     }
 
