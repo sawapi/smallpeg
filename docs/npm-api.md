@@ -165,6 +165,28 @@ Decode a grayscale or color JPEG to 1-channel gray or 3-channel RGB
 pixels, as stored. Returns `undefined` for CMYK files, codings this
 library does not decode, malformed input, or frames over 100 megapixels.
 
+## `whyNot(jpeg, fn)`
+
+Why a function returned `undefined` for a file. `fn` is its name:
+`"optimize"`, `"upright"`, `"stripMetadata"`, `"info"` or `"decode"`.
+
+```js
+const image = decode(jpeg);
+if (!image) console.log(whyNot(jpeg, "decode"));
+```
+
+| Result | The file |
+|---|---|
+| `"not-jpeg"` | does not start as a JPEG does |
+| `"damaged"` | is cut short or contradicts itself |
+| `"unsupported"` | is of a kind the function does not handle, such as CMYK for `decode` |
+| `"too-large"` | has over 100 megapixels, or over 128 scans |
+| `undefined` | is one the function takes |
+
+It tries the function again to find out, so ask only after a file was
+refused. Damage can look like another reason, so treat it as a hint for the
+person with the file. More reasons may be added.
+
 ## `applyOrientation(image, orientation)`
 
 Turn pixels upright for an EXIF orientation (`info(jpeg).orientation`).
@@ -196,7 +218,8 @@ with the same aspect ratio. Never enlarges.
 ## Errors
 
 - Functions that read JPEG bytes accept untrusted input and return
-  `undefined` for anything they cannot handle.
+  `undefined` for anything they cannot handle; [`whyNot`](#whynotjpeg-fn)
+  tells why.
 - Arguments of the wrong kind throw a `TypeError`: JPEG bytes must be a
   `Uint8Array` (a Node `Buffer` is one), pixel data a `Uint8Array` or
   `Uint8ClampedArray`, options an object, flags booleans.
