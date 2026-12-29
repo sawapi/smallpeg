@@ -2,6 +2,7 @@
 //! (clean-room from the EXIF 2.3 / TIFF 6.0 layout and ITU T.81 markers),
 //! and applying an orientation to decoded pixels.
 
+use crate::error::{Error, check_start};
 use crate::optimize::next_marker;
 
 /// The EXIF Orientation tag (0x0112) from an APP1 payload
@@ -126,7 +127,7 @@ pub(crate) fn join_icc(parts: &[(u8, u8, &[u8])]) -> Option<Vec<u8>> {
 /// # let photo = smallpeg::Encoder::new(80)
 /// #     .icc_profile(b"a profile")
 /// #     .encode_rgb(&[90; 16 * 16 * 3], 16, 16);
-/// # fn half(photo: &[u8]) -> Option<Vec<u8>> {
+/// # fn half(photo: &[u8]) -> Result<Vec<u8>, smallpeg::Error> {
 /// let img = smallpeg::decode_jpeg(photo)?;
 /// let (w, h) = (img.width / 2, img.height / 2);
 /// # assert_eq!(img.channels, 3);
@@ -138,7 +139,7 @@ pub(crate) fn join_icc(parts: &[(u8, u8, &[u8])]) -> Option<Vec<u8>> {
 /// }
 /// let jpeg = enc.encode_rgb(&small, w, h);
 /// # assert_eq!(smallpeg::jpeg_icc_profile(&jpeg).unwrap(), b"a profile");
-/// # Some(jpeg)
+/// # Ok(jpeg)
 /// # }
 /// # half(&photo).unwrap();
 /// ```
@@ -233,27 +234,25 @@ fn segment(out: &mut Vec<u8>, marker: u8, payload: &[u8]) {
 /// # let src = smallpeg::Encoder::new(80).encode_rgb(&rgb, 16, 16);
 /// let clean = smallpeg::strip_metadata(&src).expect("a JPEG");
 /// let small = smallpeg::optimize_jpeg(&clean);
-/// # assert!(small.is_some());
+/// # assert!(small.is_ok());
 /// ```
 ///
-/// Returns `None` for input that is not a well-formed marker sequence
+/// Returns an [`Error`] for input that is not a well-formed marker sequence
 /// from SOI to EOI. Takes untrusted input and never panics.
-pub fn strip_metadata(jpeg: &[u8]) -> Option<Vec<u8>> {
-    if jpeg.len() < 4 || jpeg[0] != 0xFF || jpeg[1] != 0xD8 {
-        return None;
-    }
+pub fn strip_metadata(jpeg: &[u8]) -> Result<Vec<u8>, Error> {
+    check_start(jpeg)?;
     let mut out = Vec::with_capacity(jpeg.len());
     out.extend_from_slice(&[0xFF, 0xD8]);
     let mut orientation_done = false;
     let mut pos = 2usize;
     loop {
-        let (marker, after) = next_marker(jpeg, pos)?;
+        let (marker, after) = next_marker(jpeg, pos).ok_or(Error::Damaged)?;
         match marker {
             0xD9 => {
                 out.extend_from_slice(&[0xFF, 0xD9]);
-                return Some(out);
+                return Ok(out);
             }
-            0xD8 => return None,
+            0xD8 => return Err(Error::Damaged),
             0x01 | 0xD0..=0xD7 => {
                 out.extend_from_slice(&jpeg[after - 2..after]);
                 pos = after;
@@ -262,11 +261,11 @@ pub fn strip_metadata(jpeg: &[u8]) -> Option<Vec<u8>> {
             _ => {}
         }
         if after + 2 > jpeg.len() {
-            return None;
+            return Err(Error::Damaged);
         }
         let seg_len = u16::from_be_bytes([jpeg[after], jpeg[after + 1]]) as usize;
         if seg_len < 2 || after + seg_len > jpeg.len() {
-            return None;
+            return Err(Error::Damaged);
         }
         let payload = &jpeg[after + 2..after + seg_len];
         let seg = &jpeg[after - 2..after + seg_len];
@@ -609,7 +608,7 @@ mod tests {
         assert!(s.ends_with(&[0xFF, 0xD9]) && !s.windows(8).any(|w| w == b"appended"));
         assert_eq!(jpeg_info(&s).unwrap().orientation, 6);
         assert_eq!(decode_jpeg(&s).unwrap(), decode_jpeg(&j).unwrap());
-        assert!(optimize_jpeg(&s).is_some());
+        assert!(optimize_jpeg(&s).is_ok());
 
         // Orientation 1 (or none): no EXIF at all afterwards.
         let k = Encoder::new(80).exif(&tiff_le(1)).encode_rgb(&rgb, w, h);
@@ -742,7 +741,7 @@ mod tests {
             let _ = strip_metadata(&m);
             let _ = jpeg_info(&m);
         }
-        assert!(strip_metadata(b"").is_none());
-        assert!(strip_metadata(b"\xff\xd8\xff\xd9").is_some());
+        assert!(strip_metadata(b"").is_err());
+        assert!(strip_metadata(b"\xff\xd8\xff\xd9").is_ok());
     }
 }

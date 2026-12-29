@@ -9,6 +9,6 @@ fuzz_target!(|data: &[u8]| {
     let options = JxlOptions::default().limits(limits);
     let with = jpeg_to_jxl_with(data, &options);
     let without = jpeg_to_jxl_with(data, &options.reconstruction(false));
-    assert_eq!(with.is_some(), without.is_some());
-    assert!(without.is_none_or(|o| !o.reconstruction));
+    assert_eq!(with.err(), without.as_ref().err().copied());
+    assert!(without.map_or(true, |o| !o.reconstruction));
 });

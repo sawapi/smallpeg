@@ -7,6 +7,7 @@
 //! decoders apply by default, so decoded images match mainstream decoders rather
 //! than showing replication blockiness at chroma edges.
 
+use crate::error::Error;
 use crate::optimize::{FComp, Limits, Parsed, in_range, parse_scans};
 use crate::quant::ZIGZAG;
 
@@ -31,19 +32,19 @@ pub struct DecodedImage {
 /// RGB; otherwise component ids `'R'`, `'G'`, `'B'` mean RGB; anything else
 /// is YCbCr. Only segments before the first scan count. No color management: an embedded ICC profile is not applied.
 ///
-/// Returns `None` for four-component files (see
+/// Returns an [`Error`] for four-component files (see
 /// [`decode_cmyk`](crate::decode_cmyk)), for anything that is not a
 /// baseline or progressive Huffman-coded 8-bit JPEG, and for malformed
 /// input. Like [`optimize_jpeg`](crate::optimize_jpeg), it takes untrusted
 /// input and never panics. Uses the default [`Limits`] (100 megapixels,
 /// 128 scans); [`decode_jpeg_with`] takes others.
-pub fn decode_jpeg(jpeg: &[u8]) -> Option<DecodedImage> {
+pub fn decode_jpeg(jpeg: &[u8]) -> Result<DecodedImage, Error> {
     decode_jpeg_with(jpeg, &Limits::default())
 }
 
-/// [`decode_jpeg`] with caller-chosen [`Limits`]; `None` also when the
-/// input exceeds them.
-pub fn decode_jpeg_with(jpeg: &[u8], limits: &Limits) -> Option<DecodedImage> {
+/// [`decode_jpeg`] with caller-chosen [`Limits`]; [`Error::TooLarge`]
+/// when the input exceeds them.
+pub fn decode_jpeg_with(jpeg: &[u8], limits: &Limits) -> Result<DecodedImage, Error> {
     let (p, pixels) = decode_rows(
         jpeg,
         limits,
@@ -63,7 +64,7 @@ pub fn decode_jpeg_with(jpeg: &[u8], limits: &Limits) -> Option<DecodedImage> {
             _ => {}
         },
     )?;
-    Some(DecodedImage {
+    Ok(DecodedImage {
         width: p.width as u32,
         height: p.height as u32,
         channels: p.comps.len() as u8,
@@ -95,14 +96,14 @@ pub(crate) fn decode_rows(
     limits: &Limits,
     accept: impl FnOnce(usize) -> bool,
     mut write: impl FnMut(&Parsed, &[&[u8]], &mut [u8]),
-) -> Option<(Parsed, Vec<u8>)> {
+) -> Result<(Parsed, Vec<u8>), Error> {
     let (mut p, mut scans) = parse_scans(jpeg, limits)?;
     let n = p.comps.len();
     if !accept(n) {
-        return None;
+        return Err(Error::Unsupported);
     }
     let (w, h) = (p.width as usize, p.height as usize);
-    let vmax = p.comps.iter().map(|c| c.v).max()?;
+    let vmax = p.comps.iter().map(|c| c.v).max().unwrap_or(1);
     let basis = idct_basis();
     let mut planes: Vec<Plane> = p.comps.iter().map(Plane::new).collect();
     let mut ups: Vec<Upsampler> = (0..n).map(|i| Upsampler::new(&p, i)).collect();
@@ -114,14 +115,15 @@ pub(crate) fn decode_rows(
             c.blocks.fill([0; 64]);
         }
         for s in &mut scans {
-            s.mcu_row(&mut p.comps, my, 0, p.mcu_w)?;
+            s.mcu_row(&mut p.comps, my, 0, p.mcu_w)
+                .ok_or(Error::Damaged)?;
         }
         for (c, plane) in p.comps.iter().zip(&mut planes) {
             if !in_range(&c.blocks) {
-                return None;
+                return Err(Error::Damaged);
             }
-            // `None` for a table the file never defined.
-            plane.next(c, my, p.qts[c.tq as usize].as_ref()?, &basis);
+            let table = p.qts[c.tq as usize].as_ref().ok_or(Error::Damaged)?;
+            plane.next(c, my, table, &basis);
         }
         // The last `vmax` output rows wait: they can also need samples of
         // the next MCU row.
@@ -140,9 +142,9 @@ pub(crate) fn decode_rows(
         done = ready;
     }
     for s in &scans {
-        s.end()?;
+        s.end().ok_or(Error::Damaged)?;
     }
-    Some((p, pixels))
+    Ok((p, pixels))
 }
 
 /// YCbCr (JFIF, full range) to RGB for one row:
@@ -645,7 +647,7 @@ mod tests {
 
     /// Decoded from planes that hold the whole component, not a few rows.
     fn from_whole_planes(jpeg: &[u8]) -> Option<Vec<u8>> {
-        let p = parse_and_decode(jpeg, &Limits::default())?;
+        let p = parse_and_decode(jpeg, &Limits::default()).ok()?;
         let (w, h) = (p.width as usize, p.height as usize);
         let mut planes = Vec::new();
         for c in &p.comps {
@@ -672,8 +674,11 @@ mod tests {
     fn rows_at_a_time_give_what_whole_planes_do() {
         let check = |jpeg: &[u8], what: &str| {
             let got = decode_jpeg(jpeg).map(|i| i.pixels);
-            assert!(got == from_whole_planes(jpeg), "{what}");
-            got.is_some()
+            assert!(
+                got.as_ref().ok() == from_whole_planes(jpeg).as_ref(),
+                "{what}"
+            );
+            got.is_ok()
         };
         for sampling in [Sampling::S420, Sampling::S444] {
             for progressive in [false, true] {
@@ -766,8 +771,8 @@ mod tests {
     fn rejects_cmyk_and_garbage_without_panicking() {
         let cmyk = vec![50u8; 16 * 16 * 4];
         let j = Encoder::new(80).encode_cmyk(&cmyk, 16, 16, None);
-        assert!(decode_jpeg(&j).is_none());
-        assert!(decode_jpeg(b"").is_none());
+        assert!(decode_jpeg(&j).is_err());
+        assert!(decode_jpeg(b"").is_err());
         let rgb = test_rgb(40, 30);
         let j = Encoder::new(75).progressive(true).encode_rgb(&rgb, 40, 30);
         for n in 0..j.len() {

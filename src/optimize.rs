@@ -16,10 +16,11 @@
 //! there is no IDCT, upsampling or color conversion here. The pixel
 //! decoders (`decode_jpeg`, `decode_cmyk`, in `decode` and `cmyk`) build on
 //! this parser. It parses hostile input, so every read is bounds-checked
-//! and every failure returns `None`.
+//! and every failure returns an [`Error`].
 
 use crate::ceil_div;
 use crate::component::{Component, flatten_padding, interleave_order};
+use crate::error::{Error, check_start};
 use crate::huffman::{BitWriter, HuffTable, build_huff_table, emit_dht};
 use crate::mpf::append_tail;
 use crate::progressive::encode_progressive_scans;
@@ -38,7 +39,7 @@ const MAX_TOTAL_BLOCKS: usize = 1 << 23;
 /// images is corrected for the new length). To drop both, pass the result
 /// to [`strip_metadata`](crate::strip_metadata).
 ///
-/// Returns the re-encoded file, or `None` for anything that cannot be
+/// Returns the re-encoded file, or an [`Error`] for anything that cannot be
 /// safely round-tripped: arithmetic-coded or hierarchical files, 12-bit
 /// precision, files whose restart cadence contradicts their DRI header
 /// (some encoders emit these in progressive mode; standard decoders flag
@@ -48,14 +49,14 @@ const MAX_TOTAL_BLOCKS: usize = 1 << 23;
 /// quantization table for one of the components, or malformed input. The
 /// result is not guaranteed to be smaller than the input — callers should
 /// keep whichever is smaller.
-pub fn optimize_jpeg(data: &[u8]) -> Option<Vec<u8>> {
+pub fn optimize_jpeg(data: &[u8]) -> Result<Vec<u8>, Error> {
     optimize_jpeg_with(data, &Limits::default())
 }
 
-/// [`optimize_jpeg`] with caller-chosen [`Limits`]; `None` also when the
-/// input exceeds them.
-pub fn optimize_jpeg_with(data: &[u8], limits: &Limits) -> Option<Vec<u8>> {
-    Some(reencode(data, parse_to_recode(data, limits)?, true))
+/// [`optimize_jpeg`] with caller-chosen [`Limits`];
+/// [`Error::TooLarge`] when the input exceeds them.
+pub fn optimize_jpeg_with(data: &[u8], limits: &Limits) -> Result<Vec<u8>, Error> {
+    Ok(reencode(data, parse_to_recode(data, limits)?, true))
 }
 
 /// Like [`optimize_jpeg`], but the output is always a baseline sequential
@@ -70,14 +71,14 @@ pub fn optimize_jpeg_with(data: &[u8], limits: &Limits) -> Option<Vec<u8>> {
 /// read that too.
 ///
 /// Stable API, like `Encoder::progressive`.
-pub fn optimize_jpeg_baseline(data: &[u8]) -> Option<Vec<u8>> {
+pub fn optimize_jpeg_baseline(data: &[u8]) -> Result<Vec<u8>, Error> {
     optimize_jpeg_baseline_with(data, &Limits::default())
 }
 
-/// [`optimize_jpeg_baseline`] with caller-chosen [`Limits`]; `None` also
-/// when the input exceeds them.
-pub fn optimize_jpeg_baseline_with(data: &[u8], limits: &Limits) -> Option<Vec<u8>> {
-    Some(reencode(data, parse_to_recode(data, limits)?, false))
+/// [`optimize_jpeg_baseline`] with caller-chosen [`Limits`];
+/// [`Error::TooLarge`] when the input exceeds them.
+pub fn optimize_jpeg_baseline_with(data: &[u8], limits: &Limits) -> Result<Vec<u8>, Error> {
+    Ok(reencode(data, parse_to_recode(data, limits)?, false))
 }
 
 /// Resource limits for the functions that take untrusted JPEG bytes
@@ -85,7 +86,7 @@ pub fn optimize_jpeg_baseline_with(data: &[u8], limits: &Limits) -> Option<Vec<u
 /// [`decode_cmyk_with`](crate::decode_cmyk_with), [`optimize_jpeg_with`],
 /// [`optimize_jpeg_baseline_with`],
 /// [`upright_jpeg_with`](crate::upright_jpeg_with)). Input beyond a limit is refused with
-/// `None` before anything is allocated for it.
+/// [`Error::TooLarge`] before anything is allocated for it.
 ///
 /// Memory is decided by the frame header, not the file size: a file of a few hundred
 /// bytes can declare a frame of hundreds of millions of pixels, and
@@ -175,36 +176,36 @@ pub struct JpegInfo {
 ///
 /// Meant as a cheap probe before [`decode_jpeg`](crate::decode_jpeg),
 /// [`decode_cmyk`](crate::decode_cmyk) or [`optimize_jpeg`] on untrusted
-/// input, e.g. to check the dimensions against a size budget. Returns
-/// `None` when no frame header this crate can decode (8-bit baseline,
+/// input, e.g. to check the dimensions against a size budget. Returns an
+/// [`Error`] when no frame header this crate can decode (8-bit baseline,
 /// extended sequential or progressive Huffman) comes before the first
-/// scan, or when that header is malformed. `Some` does not promise that
+/// scan, or when that header is malformed. `Ok` does not promise that
 /// the rest of the file decodes.
-pub fn jpeg_info(data: &[u8]) -> Option<JpegInfo> {
-    if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
-        return None;
-    }
+pub fn jpeg_info(data: &[u8]) -> Result<JpegInfo, Error> {
+    check_start(data)?;
     let mut pos = 2usize;
     let mut orientation = None;
     let frame = loop {
-        let (marker, after) = next_marker(data, pos)?;
+        let (marker, after) = next_marker(data, pos).ok_or(Error::Damaged)?;
         match marker {
             0x01 | 0xD0..=0xD7 => {
                 pos = after;
                 continue;
             }
-            // EOI, SOI, a scan before any frame, or another frame type.
-            0xD8 | 0xD9 | 0xDA | 0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => {
-                return None;
+            // SOI, EOI, or a scan before any frame.
+            0xD8..=0xDA => return Err(Error::Damaged),
+            // Another frame type.
+            0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => {
+                return Err(Error::Unsupported);
             }
             _ => {}
         }
         if after + 2 > data.len() {
-            return None;
+            return Err(Error::Damaged);
         }
         let seg_len = u16::from_be_bytes([data[after], data[after + 1]]) as usize;
         if seg_len < 2 || after + seg_len > data.len() {
-            return None;
+            return Err(Error::Damaged);
         }
         if (0xC0..=0xC2).contains(&marker) {
             let f = parse_sof(&data[after + 2..after + seg_len])?;
@@ -222,7 +223,7 @@ pub fn jpeg_info(data: &[u8]) -> Option<JpegInfo> {
         }
         pos = after + seg_len;
     };
-    Some(JpegInfo {
+    Ok(JpegInfo {
         orientation: orientation
             .or_else(|| orientation_before_scan(data, pos))
             .unwrap_or(1),
@@ -263,19 +264,20 @@ struct Sof {
     comps: Vec<(u8, usize, usize, u8)>,
 }
 
-fn parse_sof(payload: &[u8]) -> Option<Sof> {
+fn parse_sof(payload: &[u8]) -> Result<Sof, Error> {
     if payload.len() < 6 {
-        return None;
+        return Err(Error::Damaged);
     }
     let precision = payload[0];
     let height = u16::from_be_bytes([payload[1], payload[2]]);
     let width = u16::from_be_bytes([payload[3], payload[4]]);
     let n = payload[5] as usize;
-    if precision != 8 || width == 0 || height == 0 || n == 0 || n > 4 {
-        return None;
+    // A height of 0 is allowed: a DNL marker after the first scan gives it.
+    if precision != 8 || height == 0 || n > 4 {
+        return Err(Error::Unsupported);
     }
-    if payload.len() != 6 + 3 * n {
-        return None;
+    if width == 0 || n == 0 || payload.len() != 6 + 3 * n {
+        return Err(Error::Damaged);
     }
     let mut comps = Vec::with_capacity(n);
     for i in 0..n {
@@ -284,11 +286,11 @@ fn parse_sof(payload: &[u8]) -> Option<Sof> {
         let (h, v) = ((hv >> 4) as usize, (hv & 0x0F) as usize);
         let tq = payload[8 + 3 * i];
         if !(1..=4).contains(&h) || !(1..=4).contains(&v) || tq > 3 {
-            return None;
+            return Err(Error::Damaged);
         }
         comps.push((id, h, v, tq));
     }
-    Some(Sof {
+    Ok(Sof {
         width,
         height,
         comps,
@@ -622,7 +624,7 @@ struct ScanComp {
 }
 
 /// Parse a JPEG and entropy-decode every scan into quantized coefficients.
-pub(crate) fn parse_and_decode(data: &[u8], limits: &Limits) -> Option<Parsed> {
+pub(crate) fn parse_and_decode(data: &[u8], limits: &Limits) -> Result<Parsed, Error> {
     parse(data, limits, None)
 }
 
@@ -631,10 +633,13 @@ pub(crate) fn parse_and_decode(data: &[u8], limits: &Limits) -> Option<Parsed> {
 /// have room for one MCU row. What [`parse_and_decode`] checks in the
 /// coefficients is left to the caller: [`Scan::mcu_row`], [`Scan::end`]
 /// and [`in_range`].
-pub(crate) fn parse_scans<'a>(data: &'a [u8], limits: &Limits) -> Option<(Parsed, Vec<Scan<'a>>)> {
+pub(crate) fn parse_scans<'a>(
+    data: &'a [u8],
+    limits: &Limits,
+) -> Result<(Parsed, Vec<Scan<'a>>), Error> {
     let mut scans = Vec::new();
     let p = parse(data, limits, Some(&mut scans))?;
-    Some((p, scans))
+    Ok((p, scans))
 }
 
 /// The two above: with `later`, scans go there instead of being decoded.
@@ -642,10 +647,8 @@ fn parse<'a>(
     data: &'a [u8],
     limits: &Limits,
     mut later: Option<&mut Vec<Scan<'a>>>,
-) -> Option<Parsed> {
-    if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
-        return None;
-    }
+) -> Result<Parsed, Error> {
+    check_start(data)?;
     let mut pos = 2usize;
     let mut meta: Vec<core::ops::Range<usize>> = Vec::new();
     let mut dqt: Vec<core::ops::Range<usize>> = Vec::new();
@@ -668,11 +671,11 @@ fn parse<'a>(
     let mut jfif = false;
 
     let end = loop {
-        let (marker, after) = next_marker(data, pos)?;
+        let (marker, after) = next_marker(data, pos).ok_or(Error::Damaged)?;
         // Markers without a length field.
         match marker {
             0xD9 => break after, // EOI
-            0xD8 => return None,
+            0xD8 => return Err(Error::Damaged),
             0x01 | 0xD0..=0xD7 => {
                 pos = after;
                 continue;
@@ -681,11 +684,11 @@ fn parse<'a>(
         }
         // Everything else carries a big-endian length that includes itself.
         if after + 2 > data.len() {
-            return None;
+            return Err(Error::Damaged);
         }
         let seg_len = u16::from_be_bytes([data[after], data[after + 1]]) as usize;
         if seg_len < 2 || after + seg_len > data.len() {
-            return None;
+            return Err(Error::Damaged);
         }
         let payload = &data[after + 2..after + seg_len];
         let seg_range = after - 2..after + seg_len;
@@ -708,7 +711,7 @@ fn parse<'a>(
             0xDB => {
                 // DQT: validate structure, then pass the bytes through.
                 if seen_scan {
-                    return None; // table change after a scan: not supported
+                    return Err(Error::Unsupported); // table change after a scan
                 }
                 let mut p = 0usize;
                 while p < payload.len() {
@@ -716,10 +719,10 @@ fn parse<'a>(
                     let n = match pq {
                         0 => 65,
                         1 => 129,
-                        _ => return None,
+                        _ => return Err(Error::Damaged),
                     };
                     if p + n > payload.len() {
-                        return None;
+                        return Err(Error::Damaged);
                     }
                     let tq = (payload[p] & 0x0F) as usize;
                     if tq < 4 {
@@ -742,19 +745,20 @@ fn parse<'a>(
                 let mut p = 0usize;
                 while p < payload.len() {
                     if p + 17 > payload.len() {
-                        return None;
+                        return Err(Error::Damaged);
                     }
                     let tc = payload[p] >> 4;
                     let th = (payload[p] & 0x0F) as usize;
                     if tc > 1 || th > 3 {
-                        return None;
+                        return Err(Error::Damaged);
                     }
                     let counts = &payload[p + 1..p + 17];
                     let total: usize = counts.iter().map(|&c| c as usize).sum();
                     if total > 256 || p + 17 + total > payload.len() {
-                        return None;
+                        return Err(Error::Damaged);
                     }
-                    let t = DecHuff::build(counts, &payload[p + 17..p + 17 + total])?;
+                    let t = DecHuff::build(counts, &payload[p + 17..p + 17 + total])
+                        .ok_or(Error::Damaged)?;
                     if tc == 0 {
                         dc_tables[th] = Some(t.into());
                     } else {
@@ -765,18 +769,18 @@ fn parse<'a>(
             }
             0xDD => {
                 if payload.len() != 2 {
-                    return None;
+                    return Err(Error::Damaged);
                 }
                 restart_interval = u16::from_be_bytes([payload[0], payload[1]]) as usize;
             }
             0xC0..=0xC2 => {
                 if frame.is_some() {
-                    return None;
+                    return Err(Error::Damaged);
                 }
                 let sof = parse_sof(payload)?;
                 let (width, height, n) = (sof.width, sof.height, sof.comps.len());
                 if width as u64 * height as u64 > limits.max_pixels {
-                    return None;
+                    return Err(Error::TooLarge);
                 }
                 let mut hmax = 1usize;
                 let mut vmax = 1usize;
@@ -801,7 +805,7 @@ fn parse<'a>(
                 }
                 // Scans name their components by id.
                 if (1..n).any(|i| ids[..i].contains(&ids[i])) {
-                    return None;
+                    return Err(Error::Damaged);
                 }
                 comp_ids = ids;
                 approx = vec![[-1; 64]; n];
@@ -814,7 +818,7 @@ fn parse<'a>(
                     let (bw, bh) = (mcu_w * h, mcu_h * v);
                     total += bw * bh;
                     if total > MAX_TOTAL_BLOCKS {
-                        return None;
+                        return Err(Error::TooLarge);
                     }
                     comps.push(FComp {
                         h,
@@ -830,28 +834,31 @@ fn parse<'a>(
                 frame_at = seg_range.start;
             }
             0xDA => {
-                let (progressive, _, _) = *frame.as_ref()?;
+                let (progressive, _, _) = *frame.as_ref().ok_or(Error::Damaged)?;
                 if !seen_scan {
                     scan_at = seg_range.start;
                 }
                 scans += 1;
                 if scans > limits.max_scans {
-                    return None;
+                    return Err(Error::TooLarge);
                 }
                 // SOS header.
                 if payload.is_empty() {
-                    return None;
+                    return Err(Error::Damaged);
                 }
                 let ns = payload[0] as usize;
                 if ns == 0 || ns > 4 || payload.len() != 4 + 2 * ns {
-                    return None;
+                    return Err(Error::Damaged);
                 }
                 let mut sc: Vec<ScanComp> = Vec::new();
                 for i in 0..ns {
                     let cs = payload[1 + 2 * i];
-                    let ci = comp_ids.iter().position(|&id| id == cs)?;
+                    let ci = comp_ids
+                        .iter()
+                        .position(|&id| id == cs)
+                        .ok_or(Error::Damaged)?;
                     if sc.iter().any(|s| s.ci == ci) {
-                        return None;
+                        return Err(Error::Damaged);
                     }
                     let tdta = payload[2 + 2 * i];
                     sc.push(ScanComp {
@@ -860,7 +867,7 @@ fn parse<'a>(
                         ac: (tdta & 0x0F) as usize,
                     });
                     if sc[i].dc > 3 || sc[i].ac > 3 {
-                        return None;
+                        return Err(Error::Damaged);
                     }
                 }
                 let ss = payload[1 + 2 * ns] as usize;
@@ -878,7 +885,7 @@ fn parse<'a>(
                         let state = &mut approx[s.ci][ss..=se];
                         let want = if ah == 0 { -1 } else { ah as i8 };
                         if state.iter().any(|&a| a != want) {
-                            return None;
+                            return Err(Error::Damaged);
                         }
                         state.fill(al as i8);
                     }
@@ -892,7 +899,8 @@ fn parse<'a>(
                     progressive,
                     restart_interval,
                     (&dc_tables, &ac_tables),
-                )?;
+                )
+                .ok_or(Error::Damaged)?;
                 let end = match &mut later {
                     Some(scans) => {
                         scans.push(scan);
@@ -902,9 +910,10 @@ fn parse<'a>(
                     }
                     None => {
                         for my in 0..mcu_h {
-                            scan.mcu_row(&mut comps, my, my, mcu_w)?;
+                            scan.mcu_row(&mut comps, my, my, mcu_w)
+                                .ok_or(Error::Damaged)?;
                         }
-                        scan.end()?
+                        scan.end().ok_or(Error::Damaged)?
                     }
                 };
                 seen_scan = true;
@@ -912,19 +921,21 @@ fn parse<'a>(
             }
             // Arithmetic coding, hierarchical mode, other SOFs, DNL: out of
             // scope — refuse rather than risk a lossy round trip.
-            _ => return None,
+            0xC3 | 0xC5..=0xCF | 0xDC | 0xDE | 0xDF => return Err(Error::Unsupported),
+            // Reserved: no JPEG has these.
+            _ => return Err(Error::Damaged),
         }
     };
 
-    let (progressive, width, height) = frame?;
+    let (progressive, width, height) = frame.ok_or(Error::Damaged)?;
     if !seen_scan {
-        return None;
+        return Err(Error::Damaged);
     }
     if !comps.iter().all(|c| in_range(&c.blocks)) {
-        return None;
+        return Err(Error::Damaged);
     }
     let complete = !progressive || approx.iter().all(|a| a.iter().all(|&al| al == 0));
-    Some(Parsed {
+    Ok(Parsed {
         width,
         height,
         comps,
@@ -1384,26 +1395,30 @@ fn refine(c: i16, p1: i16) -> Option<i16> {
 
 // -------------------------------------------------------------- re-encode
 
-/// [`parse_and_decode`] for re-encoding: `None` also for files whose
+/// [`parse_and_decode`] for re-encoding: refuses also files whose
 /// coefficients could be kept but whose image could not.
-pub(crate) fn parse_to_recode(data: &[u8], limits: &Limits) -> Option<Parsed> {
+pub(crate) fn parse_to_recode(data: &[u8], limits: &Limits) -> Result<Parsed, Error> {
     let p = parse_and_decode(data, limits)?;
     // Our scans interleave all components, which T.81 B.2.3 allows for at
     // most 10 blocks per MCU. A file that codes each component in a scan
     // of its own may have more; interleaved, decoders would refuse it.
     let mcu_blocks: usize = p.comps.iter().map(|c| c.h * c.v).sum();
     if p.comps.len() > 1 && mcu_blocks > 10 {
-        return None;
+        return Err(Error::Unsupported);
     }
     // Decoders look for a component's table when a scan codes it. A file
     // can lack the table of one that no scan does and still open; our
     // scans code every component, and the output would not.
     if p.comps.iter().any(|c| p.qts[c.tq as usize].is_none()) {
-        return None;
+        return Err(Error::Damaged);
     }
     // Re-coded, the coefficients would all be declared final, and a
     // decoder that smooths unfinished files would show another image.
-    p.complete.then_some(p)
+    if p.complete {
+        Ok(p)
+    } else {
+        Err(Error::Damaged)
+    }
 }
 
 fn reencode(data: &[u8], p: Parsed, allow_progressive: bool) -> Vec<u8> {
@@ -1742,7 +1757,7 @@ mod tests {
         assert_eq!(crate::decode_jpeg(&two).unwrap(), want);
         for f in [optimize_jpeg, optimize_jpeg_baseline, crate::upright_jpeg] {
             assert_eq!(crate::decode_jpeg(&f(&one).unwrap()).unwrap(), want);
-            assert_eq!(f(&two), None);
+            assert_eq!(f(&two), Err(Error::Unsupported));
         }
         // The limit itself: 4x2, 1x1 and 1x1 make 10 blocks. One MCU, each
         // component with the scan of a flat gray image of its size.
@@ -1772,8 +1787,8 @@ mod tests {
                 j.extend(scan);
             }
             j.extend([0xFF, 0xD9]);
-            assert!(crate::decode_jpeg(&j).is_some());
-            assert_eq!(optimize_jpeg(&j).is_some(), fits);
+            assert!(crate::decode_jpeg(&j).is_ok());
+            assert_eq!(optimize_jpeg(&j).is_ok(), fits);
         }
     }
 
@@ -1788,7 +1803,7 @@ mod tests {
         let j = Encoder::new(90).encode_rgb(&rgb, 128, 96);
         let scans = markers(&j, 0xDA);
         assert!(scans.len() > 3, "{}", scans.len());
-        assert!(optimize_jpeg(&j).is_some());
+        assert!(optimize_jpeg(&j).is_ok());
         // Cut after each scan: coefficients never coded.
         let mut files: Vec<_> = scans[1..].iter().map(|&at| j[..at].to_vec()).collect();
         // The last scan says (Ah 0, Al 1) that a refining one is to come:
@@ -1800,9 +1815,9 @@ mod tests {
         files.push(coarse);
         for mut cut in files {
             cut.extend([0xFF, 0xD9]);
-            assert!(crate::decode_jpeg(&cut).is_some(), "still read");
+            assert!(crate::decode_jpeg(&cut).is_ok(), "still read");
             for f in [optimize_jpeg, optimize_jpeg_baseline, crate::upright_jpeg] {
-                assert_eq!(f(&cut), None);
+                assert_eq!(f(&cut), Err(Error::Damaged));
             }
         }
     }
@@ -2001,12 +2016,12 @@ mod tests {
     #[test]
     fn an_eob_run_must_end_with_the_scan() {
         let mut j = eob_run_file(&[0x00]);
-        assert!(crate::decode_jpeg(&j).is_some() && optimize_jpeg(&j).is_some());
+        assert!(crate::decode_jpeg(&j).is_ok() && optimize_jpeg(&j).is_ok());
         // The same run with extra bits 000001: 65 blocks, in a scan of 64.
         let at = j.len() - 3;
         assert_eq!(j[at], 0x01);
         j[at] = 0x03;
-        assert!(crate::decode_jpeg(&j).is_none() && optimize_jpeg(&j).is_none());
+        assert!(crate::decode_jpeg(&j).is_err() && optimize_jpeg(&j).is_err());
     }
 
     /// A 16-pixel-wide baseline grayscale file, DC quantizer 16. The codes
@@ -2042,7 +2057,7 @@ mod tests {
             j
         };
         for f in [optimize_jpeg, optimize_jpeg_baseline, crate::upright_jpeg] {
-            assert!(f(&file(1)).is_none());
+            assert!(f(&file(1)).is_err());
             // With a table for all of them, the result decodes the same.
             let (j, out) = (file(0), f(&file(0)).unwrap());
             let px = crate::decode_jpeg(&j).unwrap().pixels;
@@ -2074,15 +2089,15 @@ mod tests {
             let mut j = gray_file(8, 0, &scan);
             let sof = j.windows(2).position(|b| b == [0xFF, 0xC0]).unwrap();
             j[sof + 8] = 8; // one block wide
-            assert_eq!(crate::decode_jpeg(&j).is_some(), fits);
-            assert_eq!(optimize_jpeg(&j).is_some(), fits);
+            assert_eq!(crate::decode_jpeg(&j).is_ok(), fits);
+            assert_eq!(optimize_jpeg(&j).is_ok(), fits);
         }
     }
 
     #[test]
     fn progressive_scans_must_follow_successive_approximation() {
         // First at Al=2, then refinements 2->1 and 1->0: accepted.
-        assert!(optimize_jpeg(&eob_run_file(&[0x02, 0x21, 0x10])).is_some());
+        assert!(optimize_jpeg(&eob_run_file(&[0x02, 0x21, 0x10])).is_ok());
         // A refinement with no first scan, a refinement that repeats, a
         // refinement skipping a step, and a second first scan: refused.
         // Each would revisit every block without new data.
@@ -2092,11 +2107,8 @@ mod tests {
             &[0x02, 0x10],
             &[0x01, 0x01],
         ] {
-            assert!(
-                optimize_jpeg(&eob_run_file(scans)).is_none(),
-                "{scans:02x?}"
-            );
-            assert!(crate::decode_jpeg(&eob_run_file(scans)).is_none());
+            assert!(optimize_jpeg(&eob_run_file(scans)).is_err(), "{scans:02x?}");
+            assert!(crate::decode_jpeg(&eob_run_file(scans)).is_err());
         }
     }
 
@@ -2254,10 +2266,10 @@ mod tests {
 
     #[test]
     fn rejects_non_jpeg() {
-        assert!(optimize_jpeg(b"").is_none());
-        assert!(optimize_jpeg(b"\xff\xd8").is_none());
-        assert!(optimize_jpeg(&[0u8; 64]).is_none());
-        assert!(optimize_jpeg(b"\x89PNG\r\n\x1a\n").is_none());
+        assert_eq!(optimize_jpeg(b""), Err(Error::NotJpeg));
+        assert_eq!(optimize_jpeg(b"\xff\xd8"), Err(Error::Damaged));
+        assert_eq!(optimize_jpeg(&[0u8; 64]), Err(Error::NotJpeg));
+        assert_eq!(optimize_jpeg(b"\x89PNG\r\n\x1a\n"), Err(Error::NotJpeg));
     }
 
     #[test]
@@ -2286,11 +2298,11 @@ mod tests {
         let mut bare = vec![0xFF, 0xD8];
         bare.extend_from_slice(&j[sof..sof + 2 + len]);
         assert_eq!(jpeg_info(&bare).unwrap().width, 160);
-        // Cut anywhere before the SOF ends: None, never a panic.
+        // Cut anywhere before the SOF ends: an error, never a panic.
         for n in 0..sof + 2 + len {
-            assert!(jpeg_info(&j[..n]).is_none());
+            assert!(jpeg_info(&j[..n]).is_err());
         }
-        assert!(jpeg_info(b"\xff\xd8\xff\xd9").is_none());
+        assert!(jpeg_info(b"\xff\xd8\xff\xd9").is_err());
     }
 
     #[test]
@@ -2300,26 +2312,35 @@ mod tests {
             .progressive(true)
             .encode_rgb(&rgb, 160, 120);
         let px = Limits::default().max_pixels(160 * 120);
-        assert!(crate::decode_jpeg_with(&j, &px).is_some());
-        assert!(optimize_jpeg_baseline_with(&j, &px).is_some());
+        assert!(crate::decode_jpeg_with(&j, &px).is_ok());
+        assert!(optimize_jpeg_baseline_with(&j, &px).is_ok());
         let px = Limits::default().max_pixels(160 * 120 - 1);
-        assert!(crate::decode_jpeg_with(&j, &px).is_none());
-        assert!(optimize_jpeg_with(&j, &px).is_none());
+        assert_eq!(
+            crate::decode_jpeg_with(&j, &px).err(),
+            Some(Error::TooLarge)
+        );
+        assert_eq!(optimize_jpeg_with(&j, &px).err(), Some(Error::TooLarge));
         // Scans: 0xFF 0xDA never occurs inside entropy data (stuffing).
         let scans = j.windows(2).filter(|w| w == &[0xFF, 0xDA]).count() as u32;
         assert!(scans > 1);
         let sc = Limits::default().max_scans(scans);
-        assert!(crate::decode_jpeg_with(&j, &sc).is_some());
+        assert!(crate::decode_jpeg_with(&j, &sc).is_ok());
         let sc = Limits::default().max_scans(scans - 1);
-        assert!(crate::decode_jpeg_with(&j, &sc).is_none());
+        assert_eq!(
+            crate::decode_jpeg_with(&j, &sc).err(),
+            Some(Error::TooLarge)
+        );
         assert!(Limits::default().max_scans >= 64);
         // CMYK goes through the same gate.
         let cmyk = vec![77u8; 160 * 120 * 4];
         let k = Encoder::new(80).encode_cmyk(&cmyk, 160, 120, None);
         let px = Limits::default().max_pixels(160 * 120);
-        assert!(crate::decode_cmyk_with(&k, &px).is_some());
+        assert!(crate::decode_cmyk_with(&k, &px).is_ok());
         let px = Limits::default().max_pixels(160 * 120 - 1);
-        assert!(crate::decode_cmyk_with(&k, &px).is_none());
+        assert_eq!(
+            crate::decode_cmyk_with(&k, &px).err(),
+            Some(Error::TooLarge)
+        );
     }
 
     /// One 8x8 gray block whose coefficient 1 starts at -8192 (AC-first
@@ -2353,7 +2374,7 @@ mod tests {
         }
         o.extend_from_slice(&[0xFF, 0xD9]);
         let l = Limits::default().max_scans(1000);
-        assert!(crate::decode_jpeg_with(&o, &l).is_none());
-        assert!(optimize_jpeg_with(&o, &l).is_none());
+        assert!(crate::decode_jpeg_with(&o, &l).is_err());
+        assert!(optimize_jpeg_with(&o, &l).is_err());
     }
 }

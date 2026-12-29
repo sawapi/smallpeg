@@ -1,6 +1,7 @@
 //! The frame: block contexts, coefficient orders, and the sections of the
 //! codestream.
 
+use crate::error::Error;
 use std::borrow::Cow;
 
 use super::Meta;
@@ -275,14 +276,14 @@ impl<'a> Frame<'a> {
     /// The frame for `p`. A grayscale image takes `gray_hv` as its
     /// sampling factors: 1x1, or the frame header's own so that a decoder
     /// rebuilding the JPEG writes them back.
-    pub(super) fn new(p: &'a Parsed, gray_hv: (usize, usize)) -> Option<Self> {
+    pub(super) fn new(p: &'a Parsed, gray_hv: (usize, usize)) -> Result<Self, Error> {
         let gray = p.comps.len() == 1;
         if !gray {
             if p.comps.len() != 3 || p.adobe == Some(0) {
-                return None;
+                return Err(Error::Unsupported);
             }
             if !p.jfif && p.adobe.is_none() && p.ids == *b"RGB" {
-                return None;
+                return Err(Error::Unsupported);
             }
         }
         const HS: [usize; 4] = [0, 1, 1, 0];
@@ -292,7 +293,7 @@ impl<'a> Frame<'a> {
         for c in 0..3 {
             let j = &p.comps[jpeg_of[c]];
             let (h, v) = if gray { gray_hv } else { (j.h, j.v) };
-            up[c] = sampling_mode(h, v)?;
+            up[c] = sampling_mode(h, v).ok_or(Error::Unsupported)?;
         }
         let maxhs = up.iter().map(|&m| HS[m as usize]).max().unwrap();
         let maxvs = up.iter().map(|&m| VS[m as usize]).max().unwrap();
@@ -304,10 +305,10 @@ impl<'a> Frame<'a> {
             let j = &p.comps[jpeg_of[c]];
             let hs = maxhs - HS[up[c] as usize];
             let vs = maxvs - VS[up[c] as usize];
-            let qz = p.qts[j.tq as usize].as_ref()?;
+            let qz = p.qts[j.tq as usize].as_ref().ok_or(Error::Damaged)?;
             // A zero step is no quantizer a JPEG XL decoder accepts.
             if qz.contains(&0) {
-                return None;
+                return Err(Error::Damaged);
             }
             let mut q = [0u16; 64];
             for k in 0..64 {
@@ -331,7 +332,7 @@ impl<'a> Frame<'a> {
                 let dcs = || {
                     (0..j.ah).flat_map(|y| (0..j.aw).map(move |x| j.blocks[y * j.bw + x][0] as i32))
                 };
-                let (lo, hi) = (dcs().min()?, dcs().max()?);
+                let (lo, hi) = (dcs().min().unwrap_or(0), dcs().max().unwrap_or(0));
                 let far = (hi + 3 + 3 * (hi - lo)).min(i16::MAX as i32) as i16;
                 let mut padded = Vec::with_capacity(fw * fh);
                 for y in 0..fh {
@@ -348,7 +349,7 @@ impl<'a> Frame<'a> {
                 (Some(Cow::Owned(padded)), fw)
             } else {
                 // The block grid must be the one JPEG XL derives.
-                return None;
+                return Err(Error::Damaged);
             };
             chans.push(Chan {
                 hs,
@@ -358,8 +359,8 @@ impl<'a> Frame<'a> {
                 q,
             });
         }
-        let ch: [Chan<'a>; 3] = chans.try_into().ok()?;
-        Some(Frame {
+        let ch: [Chan<'a>; 3] = chans.try_into().ok().ok_or(Error::Damaged)?;
+        Ok(Frame {
             width,
             height,
             ch,

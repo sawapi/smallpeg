@@ -24,6 +24,7 @@ use crate::dct::dequant_scale;
 use crate::decode::{decode_rows, ycc_row};
 use crate::dering::Dering;
 use crate::document::encode_document;
+use crate::error::Error;
 use crate::optimize::Limits;
 use crate::quant::scaled_quant_table;
 use crate::{
@@ -76,18 +77,18 @@ pub struct CmykImage {
 /// interpret. Subsampled components are interpolated linearly, as
 /// mainstream decoders do by default.
 ///
-/// Returns `None` for anything that is not a four-component baseline or
+/// Returns an [`Error`] for anything that is not a four-component baseline or
 /// progressive Huffman-coded 8-bit JPEG, or that is malformed. Like
 /// [`optimize_jpeg`](crate::optimize_jpeg), it takes untrusted input and
 /// never panics. Uses the default [`Limits`] (100 megapixels, 128 scans);
 /// [`decode_cmyk_with`] takes others.
-pub fn decode_cmyk(jpeg: &[u8]) -> Option<CmykImage> {
+pub fn decode_cmyk(jpeg: &[u8]) -> Result<CmykImage, Error> {
     decode_cmyk_with(jpeg, &Limits::default())
 }
 
-/// [`decode_cmyk`] with caller-chosen [`Limits`]; `None` also when the
-/// input exceeds them.
-pub fn decode_cmyk_with(jpeg: &[u8], limits: &Limits) -> Option<CmykImage> {
+/// [`decode_cmyk`] with caller-chosen [`Limits`]; [`Error::TooLarge`]
+/// when the input exceeds them.
+pub fn decode_cmyk_with(jpeg: &[u8], limits: &Limits) -> Result<CmykImage, Error> {
     let mut rgb: Vec<[u8; 3]> = Vec::new();
     let (p, pixels) = decode_rows(
         jpeg,
@@ -121,7 +122,7 @@ pub fn decode_cmyk_with(jpeg: &[u8], limits: &Limits) -> Option<CmykImage> {
             AdobeTransform::Ycck
         }
     });
-    Some(CmykImage {
+    Ok(CmykImage {
         width: p.width as u32,
         height: p.height as u32,
         pixels,
@@ -481,8 +482,8 @@ mod tests {
     fn rejects_other_component_counts_and_garbage() {
         let rgb = vec![100u8; 16 * 16 * 3];
         let j = Encoder::new(80).encode_rgb(&rgb, 16, 16);
-        assert!(decode_cmyk(&j).is_none());
-        assert!(decode_cmyk(b"").is_none());
+        assert!(decode_cmyk(&j).is_err());
+        assert!(decode_cmyk(b"").is_err());
         let src = test_cmyk(24, 20);
         let j = Encoder::new(75).progressive(true).encode_cmyk(
             &src,

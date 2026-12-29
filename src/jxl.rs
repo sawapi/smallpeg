@@ -12,6 +12,7 @@
 //!
 //! Written from the JPEG XL format (ISO/IEC 18181-1).
 
+use crate::error::Error;
 use crate::optimize::{Limits, Parsed, parse_and_decode};
 
 mod bits;
@@ -24,7 +25,7 @@ mod recon;
 use frame::Frame;
 
 /// Recompress a baseline or progressive JPEG, YCbCr or grayscale, as
-/// JPEG XL without changing its coefficients. `None` for files this
+/// JPEG XL without changing its coefficients. An [`Error`] for files this
 /// cannot carry over (CMYK, RGB-coded JPEGs, sampling factors other than
 /// 1 and 2, a zero in a quantization table).
 ///
@@ -42,7 +43,7 @@ use frame::Frame;
 /// ```
 /// # let rgb = [128u8; 16 * 16 * 3];
 /// # let jpeg = smallpeg::Encoder::new(80).encode_rgb(&rgb, 16, 16);
-/// if let Some(jxl) = smallpeg::jpeg_to_jxl(&jpeg) {
+/// if let Ok(jxl) = smallpeg::jpeg_to_jxl(&jpeg) {
 ///     // jxl.data is the file to keep.
 ///     if jxl.reconstruction {
 ///         // A decoder can rebuild the JPEG from it, so the JPEG can go.
@@ -63,7 +64,7 @@ use frame::Frame;
 ///
 /// Experimental (the `jxl` feature): this function and its output may
 /// change in any release.
-pub fn jpeg_to_jxl(data: &[u8]) -> Option<JxlOutput> {
+pub fn jpeg_to_jxl(data: &[u8]) -> Result<JxlOutput, Error> {
     jpeg_to_jxl_with(data, &JxlOptions::default())
 }
 
@@ -136,7 +137,7 @@ impl JxlOptions {
 }
 
 /// [`jpeg_to_jxl`] with options. Experimental in the same way.
-pub fn jpeg_to_jxl_with(data: &[u8], options: &JxlOptions) -> Option<JxlOutput> {
+pub fn jpeg_to_jxl_with(data: &[u8], options: &JxlOptions) -> Result<JxlOutput, Error> {
     let p = parse_and_decode(data, &options.limits)?;
     let mut f = Frame::new(&p, (1, 1))?;
     let meta = Meta::read(data, &p);
@@ -148,8 +149,8 @@ pub fn jpeg_to_jxl_with(data: &[u8], options: &JxlOptions) -> Option<JxlOutput> 
     let hv = frame::gray_sampling(data, &p);
     if jbrd.is_some() && p.comps.len() == 1 && hv != (1, 1) {
         match Frame::new(&p, hv) {
-            Some(with) => f = with,
-            None => jbrd = None,
+            Ok(with) => f = with,
+            Err(_) => jbrd = None,
         }
     }
     let codestream = f.encode(&meta);
@@ -158,12 +159,12 @@ pub fn jpeg_to_jxl_with(data: &[u8], options: &JxlOptions) -> Option<JxlOutput> 
         p.height.into(),
         meta.icc.as_ref().map_or(0, Vec::len),
     );
-    Some(JxlOutput {
+    Ok(JxlOutput {
         reconstruction: jbrd.is_some(),
         data: if level == 5 && meta.exif.is_none() && meta.xmp.is_none() && jbrd.is_none() {
             codestream
         } else {
-            container(&codestream, &meta, jbrd.as_deref(), level)?
+            container(&codestream, &meta, jbrd.as_deref(), level).ok_or(Error::TooLarge)?
         },
     })
 }
@@ -535,10 +536,10 @@ mod tests {
     fn a_zero_quantizer_is_refused() {
         let rgb: Vec<u8> = (0..32 * 32 * 3).map(|i| (i * 7 % 251) as u8).collect();
         let mut jpeg = crate::Encoder::new(80).encode_rgb(&rgb, 32, 32);
-        assert!(jpeg_to_jxl(&jpeg).is_some());
+        assert!(jpeg_to_jxl(&jpeg).is_ok());
         let dqt = jpeg.windows(2).position(|w| w == [0xFF, 0xDB]).unwrap();
         jpeg[dqt + 5 + 63] = 0;
-        assert!(jpeg_to_jxl(&jpeg).is_none());
+        assert!(jpeg_to_jxl(&jpeg).is_err());
     }
 
     /// Components may have any ids, which say nothing about the image
@@ -583,10 +584,10 @@ mod tests {
                     let other = with_ids(&jpeg, ids, jfif);
                     let out = jpeg_to_jxl(&other);
                     if ids == *b"RGB" && !jfif {
-                        assert!(out.is_none(), "RGB-coded");
+                        assert!(out.is_err(), "RGB-coded");
                         continue;
                     }
-                    let out = out.unwrap_or_else(|| panic!("{ids:?} {jfif}"));
+                    let out = out.unwrap_or_else(|_| panic!("{ids:?} {jfif}"));
                     assert!(out.reconstruction, "{ids:?} {jfif}");
                 }
             }

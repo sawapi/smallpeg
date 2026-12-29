@@ -9,6 +9,7 @@
 //! move: a mirrored axis is trimmed to whole MCUs first.
 
 use crate::ceil_div;
+use crate::error::Error;
 use crate::mpf::append_tail;
 use crate::optimize::{FComp, Limits, Parsed, Placed, encode_parsed, parse_to_recode};
 use crate::quant::ZIGZAG;
@@ -35,25 +36,25 @@ use crate::quant::ZIGZAG;
 /// them, and so does the EXIF thumbnail, which would show the image as it
 /// was before; viewers make their own from the image.
 ///
-/// Returns `None` where [`optimize_jpeg`](crate::optimize_jpeg) does, and
-/// when trimming would leave nothing. Every valid EXIF
+/// Returns an [`Error`] where [`optimize_jpeg`](crate::optimize_jpeg) does,
+/// and [`Error::Unsupported`] when trimming would leave nothing. Every valid EXIF
 /// orientation in the output is 1; apart from that, a file with orientation 1
 /// (or none) comes out as [`optimize_jpeg`](crate::optimize_jpeg) would
 /// write it. An orientation repeated in XMP is left as it is.
 ///
 /// ```
 /// # let jpeg = smallpeg::Encoder::new(80).encode_rgb(&[128; 32 * 16 * 3], 32, 16);
-/// if let Some(upright) = smallpeg::upright_jpeg(&jpeg) {
+/// if let Ok(upright) = smallpeg::upright_jpeg(&jpeg) {
 ///     assert_eq!(smallpeg::jpeg_info(&upright).unwrap().orientation, 1);
 /// }
 /// ```
-pub fn upright_jpeg(data: &[u8]) -> Option<Vec<u8>> {
+pub fn upright_jpeg(data: &[u8]) -> Result<Vec<u8>, Error> {
     upright_jpeg_with(data, &Limits::default())
 }
 
-/// [`upright_jpeg`] with caller-chosen [`Limits`]; `None` also when the
-/// input exceeds them.
-pub fn upright_jpeg_with(data: &[u8], limits: &Limits) -> Option<Vec<u8>> {
+/// [`upright_jpeg`] with caller-chosen [`Limits`]; [`Error::TooLarge`]
+/// when the input exceeds them.
+pub fn upright_jpeg_with(data: &[u8], limits: &Limits) -> Result<Vec<u8>, Error> {
     let p = parse_to_recode(data, limits)?;
 
     // The orientation that viewers apply: the first valid one before the
@@ -109,11 +110,12 @@ pub fn upright_jpeg_with(data: &[u8], limits: &Limits) -> Option<Vec<u8>> {
         let (meta, scan_at, end) = (p.meta.clone(), p.scan_at, p.end);
         let mut out = encode_parsed(placed, p, true);
         append_tail(data, &meta, scan_at, end, &mut out);
-        return Some(out);
+        return Ok(out);
     }
     // A gain map or second image after the end is not turned with the main
     // one, so it is left out.
-    Some(encode_parsed(placed, transform(p, t, fx, fy)?, true))
+    let p = transform(p, t, fx, fy).ok_or(Error::Unsupported)?;
+    Ok(encode_parsed(placed, p, true))
 }
 
 /// Zigzag position of each natural-order index.
