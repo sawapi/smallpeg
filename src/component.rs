@@ -75,6 +75,23 @@ impl Component {
     }
 }
 
+/// `f32::round`, inline: on WebAssembly the standard one is a function call.
+#[inline(always)]
+pub(crate) fn round(v: f32) -> f32 {
+    (v + (0.5 - 0.25 * f32::EPSILON).copysign(v)).trunc()
+}
+
+/// Sum of squares of the AC values in pixel units.
+#[inline(never)]
+pub(crate) fn ac_activity(raw: &[f32; 64], qt: &[u16; 64]) -> f32 {
+    let mut a = 0f32;
+    for k in 1..64 {
+        let e = raw[k] * qt[ZIGZAG[k]] as f32;
+        a += e * e;
+    }
+    a
+}
+
 /// DCT + quantize one level-shifted 8x8 block into `zz` (quantized) and `t`
 /// (pre-rounding), both in zigzag order. If `energy` is given, the block's
 /// pre-quantization AC energy is added to it as (zigzag 1..=5, all).
@@ -93,7 +110,7 @@ pub(crate) fn dct_quant(
         // past it (samples beyond the clip points, rounding at step 1),
         // since strict decoders reject the whole file otherwise.
         t[i] = (px[ZIGZAG[i]] * recip[ZIGZAG[i]]).clamp(-COEF_MAX, COEF_MAX);
-        zz[i] = t[i].round() as i16;
+        zz[i] = round(t[i]) as i16;
     }
     if let Some((e_low, e_all)) = energy {
         for i in 1..64 {
@@ -151,6 +168,24 @@ pub(crate) fn flatten_padding(comps: &mut [Component], order: &[(usize, usize)])
                 c.blocks[bi][0] = dc;
             }
             dc = c.blocks[bi][0];
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn round_is_the_standard_one() {
+        // Every float near a half or a whole number, and a sample of all.
+        let near = (-4100..4100).flat_map(|i| {
+            let bits = (i as f32 / 2.0).to_bits();
+            (-3..=3).map(move |d| bits.wrapping_add_signed(d))
+        });
+        for bits in near.chain((0..=u32::MAX).step_by(4099)) {
+            let v = f32::from_bits(bits);
+            if !v.is_nan() {
+                assert_eq!(super::round(v).to_bits(), v.round().to_bits(), "{v:e}");
+            }
         }
     }
 }

@@ -32,6 +32,11 @@ entries before it record development that preceded publication.
   million used to differ by 1 between, for example, macOS and npm, because
   the system's sine and power functions round differently; output can
   differ from 0.19.0's by as much.
+- Small images take much less time, with the same output: `Encoder` and
+  `optimize_jpeg` take about half the time for a 160x120 thumbnail.
+  Building the Huffman tables was most of the work.
+- npm: the first `encode` after loading takes about 30% less time, and
+  later ones about 10% less.
 - `encode_cmyk` takes less memory, with the same output: 18 bytes per pixel
   instead of 21 for YCCK with 4:2:0, and 26 instead of 28 otherwise.
 - `optimize_jpeg`, `optimize_jpeg_baseline` and `upright_jpeg` take JPEGs

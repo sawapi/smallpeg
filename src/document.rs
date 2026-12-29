@@ -66,11 +66,7 @@ pub(crate) fn encode_document(
             let mut logs = vec![0f32; c.raw.len()];
             let mut sum = 0f64;
             for (bi, raw) in c.raw.iter().enumerate() {
-                let mut a = 0f32;
-                for k in 1..64 {
-                    let e = raw[k] * qt[ZIGZAG[k]] as f32;
-                    a += e * e;
-                }
+                let a = crate::component::ac_activity(raw, qt);
                 logs[bi] = (a + 1.0).ln();
                 sum += logs[bi] as f64;
             }
@@ -94,11 +90,7 @@ pub(crate) fn encode_document(
             let bh = n / c.bw;
             let mut var = vec![0f32; n];
             for (bi, raw) in c.raw.iter().enumerate() {
-                let mut a = 0f32;
-                for k in 1..64 {
-                    let e = raw[k] * qt[ZIGZAG[k]] as f32;
-                    a += e * e;
-                }
+                let a = crate::component::ac_activity(raw, qt);
                 var[bi] = a / 64.0;
             }
             let mut m = vec![aq_boost; n];
