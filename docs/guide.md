@@ -74,7 +74,8 @@ smaller than one MCU on such an axis returns `None`.
 
 Turning drops anything after the end of the image, such as the HDR gain
 map or video some phones append, since it would no longer match. Keep the
-original if you need it.
+original if you need it. The EXIF thumbnail is left out as well, as it
+would show the image the way it lay before.
 
 Decoders return pixels as stored. To turn decoded pixels instead:
 
