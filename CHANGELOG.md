@@ -3,6 +3,19 @@
 Notable changes per version. 0.13.0 is the first published release; the
 entries before it record development that preceded publication.
 
+## Unreleased
+
+- `optimize_jpeg`, `optimize_jpeg_baseline` and `upright_jpeg` refuse a file
+  without a quantization table for one of its components. Some decoders open
+  such a file when no scan codes that component, but not what came out.
+- On 32-bit systems, sizes whose number of samples does not fit in 32 bits
+  are told from the length of the pixels given: `Encoder`, the resizing
+  functions, `crop` and `apply_orientation` panic as documented, where a
+  wrong length could pass. Resizing to such a size panics too, instead of
+  returning an image cut short.
+- npm: bundling `smallpeg/worker` with webpack no longer warns about a
+  "critical dependency".
+
 ## 0.20.0
 
 - npm: a command. `npx smallpeg photo.jpg -o smaller.jpg` makes a JPEG

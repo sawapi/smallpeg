@@ -343,7 +343,7 @@ pub fn apply_orientation(
 ) -> (Vec<u8>, u32, u32) {
     assert!(channels > 0);
     let (w, h) = (width as usize, height as usize);
-    assert_eq!(pixels.len(), w * h * channels);
+    assert_eq!(pixels.len() as u64, crate::samples(width, height, channels));
     let o = if (1..=8).contains(&orientation) {
         orientation
     } else {
@@ -532,6 +532,13 @@ mod tests {
 
     /// Sizes around the tiles the pixels are moved in, by the definition
     /// of each orientation.
+    #[test]
+    #[should_panic(expected = "left == right")]
+    fn apply_orientation_checks_a_length_past_usize() {
+        // 2^64 samples, which is 0 in 64 bits.
+        apply_orientation(&[], 1 << 31, 1 << 31, 4, 6);
+    }
+
     #[test]
     fn apply_orientation_moves_every_pixel() {
         for (w, h) in [(1, 70), (31, 33), (32, 64), (65, 32), (100, 1)] {

@@ -206,7 +206,7 @@ impl Encoder {
         height: u32,
         adobe: Option<AdobeTransform>,
     ) -> Vec<u8> {
-        assert_eq!(cmyk.len(), width as usize * height as usize * 4);
+        assert_eq!(cmyk.len() as u64, crate::samples(width, height, 4));
         assert!(width > 0 && height > 0 && width <= 65535 && height <= 65535);
         let (w, h) = (width as usize, height as usize);
         let ycck = adobe == Some(AdobeTransform::Ycck);
