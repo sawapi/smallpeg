@@ -22,13 +22,6 @@ pub(crate) struct Component {
     pub(crate) h: u8,
     pub(crate) v: u8,
     pub(crate) qt_id: u8,
-    /// Pre-quantization DCT AC energy split (zigzag 1-2 vs all), i.e. a
-    /// quant-table-independent gradient-vs-texture signal.
-    pub(crate) e_low: f64,
-    pub(crate) e_all: f64,
-    /// Accumulate `e_low` / `e_all` in `push_block` (only the component
-    /// `is_gradient` will judge needs them).
-    pub(crate) energy: bool,
 }
 
 impl Component {
@@ -51,9 +44,6 @@ impl Component {
             h,
             v,
             qt_id,
-            e_low: 0.0,
-            e_all: 0.0,
-            energy: false,
         }
     }
 
@@ -61,15 +51,7 @@ impl Component {
     pub(crate) fn push_block(&mut self, px: &mut [f32; 64], recip: &[f32; 64]) {
         let mut zz = [0i16; 64];
         let mut t = [0f32; 64];
-        let mut energy = (self.e_low, self.e_all);
-        dct_quant(
-            px,
-            recip,
-            &mut zz,
-            &mut t,
-            self.energy.then_some(&mut energy),
-        );
-        (self.e_low, self.e_all) = energy;
+        dct_quant(px, recip, &mut zz, &mut t);
         self.blocks.push(zz);
         self.raw.push(t);
     }
@@ -93,14 +75,12 @@ pub(crate) fn ac_activity(raw: &[f32; 64], qt: &[u16; 64]) -> f32 {
 }
 
 /// DCT + quantize one level-shifted 8x8 block into `zz` (quantized) and `t`
-/// (pre-rounding), both in zigzag order. If `energy` is given, the block's
-/// pre-quantization AC energy is added to it as (zigzag 1..=5, all).
+/// (pre-rounding), both in zigzag order.
 pub(crate) fn dct_quant(
     px: &mut [f32; 64],
     recip: &[f32; 64],
     zz: &mut [i16; 64],
     t: &mut [f32; 64],
-    energy: Option<&mut (f64, f64)>,
 ) {
     fdct8x8(px);
     for i in 0..64 {
@@ -111,15 +91,6 @@ pub(crate) fn dct_quant(
         // since strict decoders reject the whole file otherwise.
         t[i] = (px[ZIGZAG[i]] * recip[ZIGZAG[i]]).clamp(-COEF_MAX, COEF_MAX);
         zz[i] = round(t[i]) as i16;
-    }
-    if let Some((e_low, e_all)) = energy {
-        for i in 1..64 {
-            let e = (px[ZIGZAG[i]] * px[ZIGZAG[i]]) as f64;
-            *e_all += e;
-            if i <= 5 {
-                *e_low += e;
-            }
-        }
     }
 }
 

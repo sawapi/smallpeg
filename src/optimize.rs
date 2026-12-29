@@ -1518,9 +1518,6 @@ pub(crate) fn encode_parsed(placed: Placed, p: Parsed, allow_progressive: bool) 
             h: c.h as u8,
             v: c.v as u8,
             qt_id: c.tq,
-            e_low: 0.0,
-            e_all: 0.0,
-            energy: false,
         })
         .collect();
     let order = interleave_order(&comps, p.mcu_w, p.mcu_h);
