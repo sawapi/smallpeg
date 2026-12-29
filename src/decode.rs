@@ -427,7 +427,7 @@ fn idct_basis() -> [[f32; 8]; 8] {
                 1.0
             };
             let a = (2 * x + 1) as f64 * u as f64 * std::f64::consts::PI / 16.0;
-            *v = (cu / 2.0 * a.cos()) as f32;
+            *v = (cu / 2.0 * crate::math::cos(a)) as f32;
         }
     }
     b

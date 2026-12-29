@@ -3,6 +3,7 @@
 
 use crate::component::{Component, flatten_padding};
 use crate::huffman::{BitWriter, HuffTable, build_huff_table, emit_dht};
+use crate::math::{exp, ln, pow};
 use crate::progressive::encode_progressive_scans;
 use crate::quant::ZIGZAG;
 use crate::symbols::{category, for_each_symbol, symbol_stats};
@@ -35,9 +36,9 @@ pub(crate) fn encode_document(
         .map(|qt| {
             let mut wv = [1f32; 64];
             if freq_gamma != 0.0 {
-                let gm = (qt.iter().skip(1).map(|&q| (q as f32).ln()).sum::<f32>() / 63.0).exp();
+                let gm = exp(qt.iter().skip(1).map(|&q| ln(q as f32)).sum::<f32>() / 63.0);
                 for k in 1..64 {
-                    wv[k] = (qt[ZIGZAG[k]] as f32 / gm).powf(freq_gamma);
+                    wv[k] = pow(qt[ZIGZAG[k]] as f32 / gm, freq_gamma);
                 }
             }
             wv
@@ -67,12 +68,12 @@ pub(crate) fn encode_document(
             let mut sum = 0f64;
             for (bi, raw) in c.raw.iter().enumerate() {
                 let a = crate::component::ac_activity(raw, qt);
-                logs[bi] = (a + 1.0).ln();
+                logs[bi] = ln(a + 1.0);
                 sum += logs[bi] as f64;
             }
             let mbar = (sum / logs.len() as f64) as f32;
             logs.iter()
-                .map(|&m| (dz_alpha * (m - mbar)).exp().clamp(1.0, dz_cap))
+                .map(|&m| exp(dz_alpha * (m - mbar)).clamp(1.0, dz_cap))
                 .collect()
         })
         .collect();

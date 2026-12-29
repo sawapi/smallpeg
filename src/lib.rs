@@ -128,6 +128,7 @@ mod document;
 mod huffman;
 #[cfg(feature = "jxl")]
 mod jxl;
+mod math;
 mod meta;
 mod mpf;
 mod optimize;
@@ -285,7 +286,7 @@ fn is_gradient(c: &Component) -> bool {
 fn compress_luma_table(qt: &[u16; 64], beta: f32) -> [u16; 64] {
     let mut out = *qt;
     for v in out.iter_mut() {
-        let blended = ((*v as f32).ln() * (1.0 - beta) + (16f32).ln() * beta).exp();
+        let blended = math::exp(math::ln(*v as f32) * (1.0 - beta) + math::ln(16.0) * beta);
         *v = (blended.round() as i32).clamp(1, 255) as u16;
     }
     out
@@ -686,7 +687,7 @@ impl Encoder {
         }
         if tw_b > 0.0 {
             for v in qt_luma.iter_mut() {
-                let blended = ((*v as f32).ln() * (1.0 - tw_b) + (16f32).ln() * tw_b).exp();
+                let blended = math::exp(math::ln(*v as f32) * (1.0 - tw_b) + math::ln(16.0) * tw_b);
                 *v = (blended.round() as i32).clamp(1, 255) as u16;
             }
         }
