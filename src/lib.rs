@@ -370,6 +370,48 @@ struct RowsOut<'a> {
     energy: &'a mut [(f64, f64)],
 }
 
+// The lines below are functions of their own, not inlined: a WebAssembly
+// engine starts with quickly compiled code and moves to the optimized one
+// when a function is called again, so a loop over the whole image inside one
+// call would run slowly to its end.
+#[inline(always)]
+fn cbcr(p: &[u8]) -> (f32, f32) {
+    let (rr, gg, bb) = (p[0] as f32, p[1] as f32, p[2] as f32);
+    (
+        -0.168736 * rr - 0.331264 * gg + 0.5 * bb + 128.0,
+        0.5 * rr - 0.418688 * gg - 0.081312 * bb + 128.0,
+    )
+}
+
+#[inline(never)]
+fn luma_line(src: &[u8], dst: &mut [f32]) {
+    for (d, p) in dst.iter_mut().zip(src.as_chunks::<3>().0) {
+        *d = 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32;
+    }
+}
+
+#[inline(never)]
+fn chroma_line(src: &[u8], cb: &mut [f32], cr: &mut [f32]) {
+    for ((b, r), p) in cb.iter_mut().zip(cr).zip(src.as_chunks::<3>().0) {
+        (*b, *r) = cbcr(p);
+    }
+}
+
+#[inline(never)]
+fn half_chroma_line(top: &[u8], bottom: &[u8], cb: &mut [f32], cr: &mut [f32]) {
+    let w = top.len() / 3;
+    for (cx, (cb, cr)) in cb.iter_mut().zip(cr).enumerate() {
+        let x0 = (cx * 2).min(w - 1);
+        let x1 = (cx * 2 + 1).min(w - 1);
+        let (b00, r00) = cbcr(&top[x0 * 3..][..3]);
+        let (b01, r01) = cbcr(&top[x1 * 3..][..3]);
+        let (b10, r10) = cbcr(&bottom[x0 * 3..][..3]);
+        let (b11, r11) = cbcr(&bottom[x1 * 3..][..3]);
+        *cb = (b00 + b01 + b10 + b11) * 0.25;
+        *cr = (r00 + r01 + r10 + r11) * 0.25;
+    }
+}
+
 impl Encoder {
     /// New encoder at the given quality, on the usual 1-100 JPEG scale
     /// (values outside it are clamped, not rejected).
@@ -724,24 +766,10 @@ impl Encoder {
                         let sy = (my * 8 * v2 + r).min(h - 1);
                         let src = &rgb[sy * w * 3..][..w * 3];
                         let dst = &mut ystrip[r * ypw..][..ypw];
-                        for x in 0..w {
-                            let (rr, gg, bb) = (
-                                src[x * 3] as f32,
-                                src[x * 3 + 1] as f32,
-                                src[x * 3 + 2] as f32,
-                            );
-                            dst[x] = 0.299 * rr + 0.587 * gg + 0.114 * bb;
-                        }
+                        luma_line(src, &mut dst[..w]);
                         let last = dst[w - 1];
                         dst[w..].fill(last);
                     }
-                    let cbcr = |p: &[u8]| -> (f32, f32) {
-                        let (rr, gg, bb) = (p[0] as f32, p[1] as f32, p[2] as f32);
-                        (
-                            -0.168736 * rr - 0.331264 * gg + 0.5 * bb + 128.0,
-                            0.5 * rr - 0.418688 * gg - 0.081312 * bb + 128.0,
-                        )
-                    };
                     if h2 == 2 {
                         // 4:2:0 — per-pixel conversion, then the same box average
                         // (identical arithmetic order to the old plane pipeline).
@@ -751,16 +779,12 @@ impl Encoder {
                             let cy = (my * 8 + r).min(chh - 1);
                             let y0 = (cy * 2).min(h - 1);
                             let y1 = (cy * 2 + 1).min(h - 1);
-                            for cx in 0..cw {
-                                let x0 = (cx * 2).min(w - 1);
-                                let x1 = (cx * 2 + 1).min(w - 1);
-                                let (b00, r00) = cbcr(&rgb[(y0 * w + x0) * 3..][..3]);
-                                let (b01, r01) = cbcr(&rgb[(y0 * w + x1) * 3..][..3]);
-                                let (b10, r10) = cbcr(&rgb[(y1 * w + x0) * 3..][..3]);
-                                let (b11, r11) = cbcr(&rgb[(y1 * w + x1) * 3..][..3]);
-                                cbstrip[r * cpw + cx] = (b00 + b01 + b10 + b11) * 0.25;
-                                crstrip[r * cpw + cx] = (r00 + r01 + r10 + r11) * 0.25;
-                            }
+                            half_chroma_line(
+                                &rgb[y0 * w * 3..][..w * 3],
+                                &rgb[y1 * w * 3..][..w * 3],
+                                &mut cbstrip[r * cpw..][..cw],
+                                &mut crstrip[r * cpw..][..cw],
+                            );
                             let (lb, lr) = (cbstrip[r * cpw + cw - 1], crstrip[r * cpw + cw - 1]);
                             cbstrip[r * cpw + cw..(r + 1) * cpw].fill(lb);
                             crstrip[r * cpw + cw..(r + 1) * cpw].fill(lr);
@@ -768,11 +792,11 @@ impl Encoder {
                     } else {
                         for r in 0..8 {
                             let sy = (my * 8 + r).min(h - 1);
-                            for x in 0..w {
-                                let (b, rr) = cbcr(&rgb[(sy * w + x) * 3..][..3]);
-                                cbstrip[r * cpw + x] = b;
-                                crstrip[r * cpw + x] = rr;
-                            }
+                            chroma_line(
+                                &rgb[sy * w * 3..][..w * 3],
+                                &mut cbstrip[r * cpw..][..w],
+                                &mut crstrip[r * cpw..][..w],
+                            );
                             let (lb, lr) = (cbstrip[r * cpw + w - 1], crstrip[r * cpw + w - 1]);
                             cbstrip[r * cpw + w..(r + 1) * cpw].fill(lb);
                             crstrip[r * cpw + w..(r + 1) * cpw].fill(lr);

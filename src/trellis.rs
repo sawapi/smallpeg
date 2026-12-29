@@ -34,6 +34,7 @@ pub(crate) fn estimate_bits(freq: &[u32; 256]) -> [f32; 256] {
 /// `wt` (zigzag order) scales each coefficient's squared error; all ones
 /// is plain step units, see `TRELLIS_FREQ_GAMMA_PHOTO` for the mild
 /// frequency weighting the Photo preset uses.
+#[inline(never)]
 pub(crate) fn trellis_ac(
     raw: &[f32; 64],
     out: &mut [i16; 64],
@@ -60,7 +61,7 @@ pub(crate) fn trellis_ac(
     let mut nn = 0usize;
     for k in 1..64 {
         let t = raw[k].abs();
-        let r = t.round() as i32;
+        let r = crate::component::round(t) as i32;
         if r == 0 {
             continue;
         }
