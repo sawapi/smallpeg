@@ -1,5 +1,6 @@
 //! Rate-distortion trellis quantization of AC coefficients.
 
+use crate::math::log2;
 use crate::symbols::category;
 
 /// Estimated code length in bits for every symbol, from pass-1 frequencies.
@@ -10,7 +11,7 @@ pub(crate) fn estimate_bits(freq: &[u32; 256]) -> [f32; 256] {
     let denom = total as f32 + 128.0;
     let mut out = [0f32; 256];
     for (o, &f) in out.iter_mut().zip(freq) {
-        *o = (-((f as f32 + 0.5) / denom).log2()).clamp(1.0, 16.0);
+        *o = (-log2(((f as f32 + 0.5) / denom) as f64) as f32).clamp(1.0, 16.0);
     }
     out
 }

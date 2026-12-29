@@ -7,46 +7,10 @@
 //! f32 so rounding and clamping happen exactly once, at the end. Only the
 //! source rows under the vertical filter are kept filtered, not the image.
 
+use crate::math::{root, sin};
 use std::sync::OnceLock;
 
 const LOBES: f32 = 3.0;
-
-// The standard library's `sin` and `powf` come from the system, and round
-// differently on each: a pixel in a million then differed between a native
-// build and WebAssembly. The two below use only operations that give the
-// same result everywhere, in f64, and round once at the end.
-
-/// Sine, for the kernel's range of |x| up to 3 pi.
-fn sin(x: f32) -> f32 {
-    // To the nearest multiple of pi, then the Taylor series up to r^19:
-    // what is left out is below 1e-15 at pi / 2.
-    let n = (x as f64 / std::f64::consts::PI).round();
-    let r = x as f64 - n * std::f64::consts::PI;
-    let (mut term, mut sum) = (r, r);
-    for k in 1..10 {
-        let k = (2 * k) as f64;
-        term *= -r * r / (k * (k + 1.0));
-        sum += term;
-    }
-    (if n % 2.0 == 0.0 { sum } else { -sum }) as f32
-}
-
-/// The `N`th root (3 or 5) of `x` in 0..=1, not 0, by Newton's method from
-/// above.
-fn root<const N: usize>(x: f64) -> f64 {
-    let n = N as f64;
-    // The eighth root is above it, and near enough to start from.
-    let mut y = x.sqrt().sqrt().sqrt();
-    loop {
-        let power = (1..N).fold(1.0, |p, _| p * y);
-        let next = ((n - 1.0) * y + x / power) / n;
-        // It falls until rounding stops it.
-        if next >= y {
-            return y;
-        }
-        y = next;
-    }
-}
 
 fn lanczos3(x: f32) -> f32 {
     let ax = x.abs();
@@ -564,23 +528,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn own_functions_match_the_libraries() {
-        // Within one step of f32 at 1 of the f64 functions.
-        for i in -94_250..=94_250 {
-            let x = i as f32 / 10_000.0;
-            assert!((sin(x) as f64 - (x as f64).sin()).abs() < 6.1e-8, "{x}");
-        }
+    fn srgb_function_matches_the_library() {
+        // Within one step of f32 at 1.
         for v in 11..=255 {
             let c = v as f32 / 255.0;
             let want = (((c + 0.055) / 1.055) as f64).powf(2.4);
             assert!((srgb_to_linear(v) as f64 - want).abs() < 6.1e-8, "{v}");
         }
-        for i in 1..=100_000 {
-            let x = i as f64 / 100_000.0;
-            assert!((root::<3>(x) - x.cbrt()).abs() < 1e-15, "{x}");
-            assert!((root::<5>(x) - x.powf(0.2)).abs() < 1e-15, "{x}");
-        }
-        assert_eq!((sin(0.0), srgb_to_linear(255)), (0.0, 1.0));
+        assert_eq!(srgb_to_linear(255), 1.0);
         assert_eq!((linear_to_srgb(0.0), linear_to_srgb(1.0)), (0, 255));
     }
 

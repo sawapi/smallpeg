@@ -13,6 +13,12 @@ entries before it record development that preceded publication.
   functions, `crop` and `apply_orientation` panic as documented, where a
   wrong length could pass. Resizing to such a size panics too, instead of
   returning an image cut short.
+- The same image and settings give the same file on every system. In about
+  1 in 15,000 generated images, `Encoder` wrote other bytes on macOS than on
+  npm, because the system's logarithm and power functions round
+  differently. What it writes on macOS is unchanged. `jpeg_to_jxl` had the
+  same difference; in about 1 in 3,500 it now writes another file than
+  0.20.0 did, up to 73 bytes smaller or 27 larger.
 - npm: bundling `smallpeg/worker` with webpack no longer warns about a
   "critical dependency".
 

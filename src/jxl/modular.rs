@@ -309,7 +309,7 @@ pub(super) fn hist_cost(h: &[u32; 128]) -> f64 {
     }
     let mut bits = 24.0;
     for &c in h.iter().filter(|&&c| c > 0) {
-        bits += c as f64 * (n as f64 / c as f64).log2() + 6.0;
+        bits += c as f64 * crate::math::log2(n as f64 / c as f64) + 6.0;
     }
     bits
 }

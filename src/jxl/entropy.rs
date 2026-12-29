@@ -1,6 +1,7 @@
 //! Entropy coding: clustering contexts, prefix and ANS codes.
 
 use super::bits::{Bits, ceil_log2};
+use crate::math::log2;
 
 /// A value split into a prefix-coded token and raw bits: the hybrid
 /// integer configuration with split exponent 4, two mantissa bits in the
@@ -90,7 +91,7 @@ impl Code {
 fn n_log_n(n: u32, small: &[f64]) -> f64 {
     match small.get(n as usize) {
         Some(&v) => v,
-        None => n as f64 * (n as f64).log2(),
+        None => n as f64 * log2(n as f64),
     }
 }
 
@@ -151,7 +152,7 @@ fn cluster(hists: &[Vec<u32>]) -> (Vec<u8>, Vec<Vec<u32>>) {
     // Seeds, farthest first: each next seed is the histogram that would
     // cost the most to merge into the nearest seed so far.
     let small: Vec<f64> = (0..4096u32)
-        .map(|n| n as f64 * (n.max(1) as f64).log2())
+        .map(|n| n as f64 * log2(n.max(1) as f64))
         .collect();
     let own: Vec<Sums> = hists.iter().map(|h| Sums::new(h, &small)).collect();
     // The symbols each context uses, with their counts.
@@ -545,7 +546,7 @@ fn ans_codes(clusters: &[Vec<u32>], log_alpha: u32) -> (Bits, Codes, f64) {
             .iter()
             .zip(&f)
             .filter(|(c, _)| **c > 0)
-            .map(|(&c, &f)| c as f64 * (4096.0 / f as f64).log2())
+            .map(|(&c, &f)| c as f64 * log2(4096.0 / f as f64))
             .sum::<f64>();
         let mut before = 0;
         for (t, &f) in f.iter().enumerate() {
@@ -635,7 +636,7 @@ pub(super) fn write_ans_histogram(w: &mut Bits, h: &[u32], log_alpha: u32) -> Ve
         }
         let data: f64 = (0..h.len())
             .filter(|&i| h[i] > 0)
-            .map(|i| h[i] as f64 * (4096.0 / freqs[i] as f64).log2())
+            .map(|i| h[i] as f64 * log2(4096.0 / freqs[i] as f64))
             .sum();
         let cost = b.len() as f64 + data;
         if best.as_ref().is_none_or(|(c, _, _)| cost < *c) {
