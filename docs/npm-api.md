@@ -232,6 +232,23 @@ On a page with a content security policy, the browser compiles
 WebAssembly only if `script-src` allows `'wasm-unsafe-eval'`. Unlike
 `'unsafe-eval'`, it does not allow JavaScript's `eval`.
 
+## In a bundled server
+
+On Node the package reads its `.wasm` from its own directory. A bundler
+that copies the JavaScript into its output, but not the `.wasm`, leaves a
+server that fails with `ENOENT ... smallpeg_wasm_bg.wasm`. Keep the
+package out of the bundle, so that it is loaded from `node_modules`:
+
+- Next.js, for route handlers and server components (`next build` fails
+  without it); the worker and the browser build need no setting:
+
+  ```js
+  // next.config.js
+  module.exports = { serverExternalPackages: ["smallpeg"] };
+  ```
+- esbuild: `--packages=external`, or `--external:smallpeg` for this one.
+- Others: list `smallpeg` among the externals.
+
 ## In a Web Worker
 
 The functions are synchronous, and encoding or decoding a large photo
@@ -298,8 +315,10 @@ smallpeg.terminate(); // when done
   ```
 - Loaded from another origin (a CDN), the package starts its worker
   through a same-origin script that imports it, which needs that origin
-  to allow CORS and, on a page with a content security policy,
-  `worker-src` to allow `blob:`.
+  to allow CORS. On a page with a content security policy, `worker-src`
+  has to allow both `blob:` and that origin, such as
+  `worker-src blob: https://cdn.example`; with either missing the worker
+  fails to start.
 - `createWorker` throws a `TypeError` where Web Workers are not available,
   such as in Node.
 - A call that traps inside the wasm (running out of memory on a very
