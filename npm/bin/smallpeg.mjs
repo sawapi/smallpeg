@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { randomUUID } from "node:crypto";
 import { chmodSync, lstatSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { buffer } from "node:stream/consumers";
@@ -77,7 +78,8 @@ function writeReplacing(path, data) {
   } catch (e) {
     if (e.code !== "ENOENT") throw e;
   }
-  const tmp = join(dirname(target), `.smallpeg-${process.pid}.tmp`);
+  // Not the process id: containers that share a directory can have the same.
+  const tmp = join(dirname(target), `.smallpeg-${randomUUID()}.tmp`);
   try {
     writeFileSync(tmp, data, { flag: "wx", flush: true });
     if (mode !== undefined) chmodSync(tmp, mode);
@@ -139,7 +141,7 @@ async function main() {
     }
   }
   // The result on standard output leaves the line below to standard error.
-  const toStdout = values.output === "-" || values.output === "/dev/stdout";
+  const toStdout = ["-", "/dev/stdout", "/dev/fd/1", "/proc/self/fd/1"].includes(values.output);
   if (toStdout) await writeStdout(output);
   else writeReplacing(values.output, output);
   const change = (output.length / input.length - 1) * 100;

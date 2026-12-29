@@ -321,7 +321,9 @@ smallpeg.terminate(); // when done
   to allow CORS. On a page with a content security policy, `worker-src`
   has to allow both `blob:` and that origin, such as
   `worker-src blob: https://cdn.example`; with either missing the worker
-  fails to start.
+  fails to start. The `.wasm` is fetched from that origin too, on the main
+  thread as well as in a worker: `connect-src`, or `default-src` where
+  there is none, has to allow it.
 - `createWorker` throws a `TypeError` where Web Workers are not available,
   such as in Node.
 - A call that traps inside the wasm (running out of memory on a very
