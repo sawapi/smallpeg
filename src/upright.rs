@@ -57,11 +57,11 @@ pub fn upright_jpeg_with(data: &[u8], limits: &Limits) -> Option<Vec<u8>> {
     let p = parse_to_recode(data, limits)?;
 
     // The orientation that viewers apply: the first valid one before the
-    // frame header, as in `jpeg_info`.
+    // first scan, as in `jpeg_info`.
     let o = p
         .meta
         .iter()
-        .filter(|r| r.start < p.frame_at && data[r.start + 1] == 0xE1)
+        .filter(|r| r.start < p.scan_at && data[r.start + 1] == 0xE1)
         .find_map(|r| crate::meta::exif_orientation(&data[r.start + 4..r.end]))
         .unwrap_or(1);
     // (transpose, mirror the source x axis, mirror the source y axis):
@@ -367,37 +367,45 @@ mod tests {
     }
 
     #[test]
-    fn exif_after_the_frame_header_is_ignored() {
-        // Viewers and `jpeg_info` stop reading tags at SOF, so a tag
-        // placed later must not turn the image either.
+    fn exif_after_the_frame_header_counts_up_to_the_first_scan() {
+        // Browsers and macOS apply a tag placed there.
         let j = Encoder::new(80).encode_rgb(&rgb(48, 32), 48, 32);
-        let sof = j
-            .windows(2)
-            .position(|w| w == [0xFF, 0xC0] || w == [0xFF, 0xC2])
-            .unwrap();
         let sos = j.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap();
-        let mut app1 = vec![0xFF, 0xE1, 0, 0];
-        app1.extend_from_slice(b"Exif\0\0");
-        app1.extend_from_slice(&tiff(6));
-        let len = (app1.len() - 2) as u16;
-        app1[2..4].copy_from_slice(&len.to_be_bytes());
-        let mut late = j[..sos].to_vec();
-        late.extend_from_slice(&app1);
-        late.extend_from_slice(&j[sos..]);
-        assert!(sof < sos);
-        assert_eq!(jpeg_info(&late).unwrap().orientation, 1);
+        let app1 = |o: u8| {
+            let mut s = vec![0xFF, 0xE1, 0, 0];
+            s.extend_from_slice(b"Exif\0\0");
+            s.extend_from_slice(&tiff(o));
+            let len = (s.len() - 2) as u16;
+            s[2..4].copy_from_slice(&len.to_be_bytes());
+            s
+        };
+        let late = [&j[..sos], &app1(6), &j[sos..]].concat();
+        let size = |j: &[u8]| {
+            let i = jpeg_info(j).unwrap();
+            (i.width, i.height, i.orientation)
+        };
+        assert_eq!(size(&late), (48, 32, 6));
         let up = upright_jpeg(&late).unwrap();
-        // Not turned, and the late tag, now ahead of the frame header,
-        // reads 1 rather than taking effect.
-        assert_eq!(jpeg_info(&up).unwrap().orientation, 1);
+        assert_eq!(size(&up), (32, 48, 1));
         assert_eq!(exif_tag(&up), Some(1));
+        let early = upright_jpeg(&[&j[..2], &app1(6), &j[2..]].concat()).unwrap();
         assert_eq!(
-            (
-                jpeg_info(&up).unwrap().width,
-                jpeg_info(&up).unwrap().height
-            ),
-            (48, 32)
+            crate::decode_jpeg(&up).unwrap().pixels,
+            crate::decode_jpeg(&early).unwrap().pixels
         );
+        // An earlier one goes first.
+        let both = [&j[..2], &app1(3), &j[2..sos], &app1(6), &j[sos..]].concat();
+        assert_eq!(size(&both).2, 3);
+        assert_eq!(size(&upright_jpeg(&both).unwrap()), (48, 32, 1));
+        // Cut short after the frame header: the header is still read.
+        for n in sos..late.len() {
+            assert_eq!((size(&late[..n]).0, size(&late[..n]).1), (48, 32));
+        }
+        // After the first scan it does not count.
+        let end = j.len() - 2;
+        let after = [&j[..end], &app1(6), &j[end..]].concat();
+        assert_eq!(size(&after).2, 1);
+        assert_eq!(size(&upright_jpeg(&after).unwrap()), (48, 32, 1));
     }
 
     #[test]

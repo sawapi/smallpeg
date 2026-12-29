@@ -20,6 +20,9 @@ keeps its color profile but no other metadata (EXIF, GPS position):
 - `--max-width <n>`, `--max-height <n>`: reduce to fit, keeping the aspect
   ratio. Images are never enlarged.
 
+`-` in place of a file is standard input or output; the line that reports
+the sizes then goes to standard error.
+
 The output is written only once it is complete, so it can be the input
 file. The command exits with 1 and a message on standard error if it fails.
 
