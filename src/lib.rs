@@ -663,7 +663,7 @@ impl Encoder {
     /// Panics if `rgb.len()` is not exactly `width * height * 3`, or if
     /// either dimension is 0 or above 65535 (the JPEG frame-header limit).
     pub fn encode_rgb(&self, rgb: &[u8], width: u32, height: u32) -> Vec<u8> {
-        assert_eq!(rgb.len(), width as usize * height as usize * 3);
+        assert_eq!(rgb.len() as u64, samples(width, height, 3));
         assert!(width > 0 && height > 0 && width <= 65535 && height <= 65535);
         let (w, h) = (width as usize, height as usize);
         let (base_l, base_c) = self.base_tables();
@@ -962,7 +962,7 @@ impl Encoder {
     /// Panics if `gray.len()` is not exactly `width * height`, or if either
     /// dimension is 0 or above 65535 (the JPEG frame-header limit).
     pub fn encode_gray(&self, gray: &[u8], width: u32, height: u32) -> Vec<u8> {
-        assert_eq!(gray.len(), width as usize * height as usize);
+        assert_eq!(gray.len() as u64, samples(width, height, 1));
         assert!(width > 0 && height > 0 && width <= 65535 && height <= 65535);
         let (w, h) = (width as usize, height as usize);
         let qt = scaled_quant_table(self.base_tables().0, self.quality);
@@ -1040,6 +1040,12 @@ impl Encoder {
 
 fn ceil_div(a: usize, b: usize) -> usize {
     a.div_ceil(b)
+}
+
+/// How many samples an image of this size has. In `usize` the product can
+/// wrap around on 32-bit targets, to a length that a wrong buffer has.
+fn samples(width: u32, height: u32, channels: usize) -> u64 {
+    (width as u64 * height as u64).saturating_mul(channels as u64)
 }
 
 // ---------------------------------------------------------------- tests

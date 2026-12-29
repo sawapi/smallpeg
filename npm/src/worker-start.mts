@@ -93,7 +93,8 @@ export function startWorker<A>(
   // allowed; others report an error on the worker, before it said anything.
   const throughBlob = (): Started => {
     // Not a literal in `new URL`: bundlers would copy the file unbundled.
-    const href = new URL(script, import.meta.url).href;
+    // The comment keeps webpack from warning that it cannot tell the file.
+    const href = new URL(/* webpackIgnore: true */ script, import.meta.url).href;
     const blob = new Blob([`import ${JSON.stringify(href)};`], { type: "text/javascript" });
     const url = URL.createObjectURL(blob);
     try {

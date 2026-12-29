@@ -62,7 +62,10 @@ white, smallpeg raises those pixels past 255 along the neighboring edge's
 slope before the transform, by up to about a third of the block's
 contrast: strong edges ring the most, and paper noise or pale lines need
 little. The block then needs fewer bits, and the extra
-brightness is clamped away by every decoder. In the project's
+brightness is clamped away when a decoder shows the image at its full
+size. A decoder that makes a smaller image straight from the coefficients,
+as some do for thumbnails, averages the extra brightness in, and thin dark
+text on white comes out a little lighter there. In the project's
 measurements on rendered documents (Latin and Japanese text, tables,
 charts), this made files 17 to 19% smaller at the same SSIMULACRA2 score;
 photographs came out the same size (within 0.2%). It is on by default and

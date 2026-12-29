@@ -44,7 +44,8 @@ const MAX_TOTAL_BLOCKS: usize = 1 << 23;
 /// (some encoders emit these in progressive mode; standard decoders flag
 /// them as corrupt data and resynchronize), progressive files that stop
 /// before the last scans (decoders may smooth those), files with more
-/// than 10 blocks per MCU over all components, or malformed input. The
+/// than 10 blocks per MCU over all components, files without a
+/// quantization table for one of the components, or malformed input. The
 /// result is not guaranteed to be smaller than the input — callers should
 /// keep whichever is smaller.
 pub fn optimize_jpeg(data: &[u8]) -> Option<Vec<u8>> {
@@ -1394,6 +1395,12 @@ pub(crate) fn parse_to_recode(data: &[u8], limits: &Limits) -> Option<Parsed> {
     if p.comps.len() > 1 && mcu_blocks > 10 {
         return None;
     }
+    // Decoders look for a component's table when a scan codes it. A file
+    // can lack the table of one that no scan does and still open; our
+    // scans code every component, and the output would not.
+    if p.comps.iter().any(|c| p.qts[c.tq as usize].is_none()) {
+        return None;
+    }
     // Re-coded, the coefficients would all be declared final, and a
     // decoder that smooths unfinished files would show another image.
     p.complete.then_some(p)
@@ -2019,6 +2026,28 @@ mod tests {
         f.extend(scan);
         f.extend([0xFF, 0xD9]);
         f
+    }
+
+    #[test]
+    fn a_component_without_a_table_is_refused() {
+        // Three components, and one scan that codes the first. Decoders
+        // open it with that one's table alone.
+        let gray = gray_file(8, 0, &[0x0F]);
+        let sof = find(&gray, &[0xFF, 0xC0]).unwrap();
+        let file = |tq: u8| {
+            let mut j = gray[..sof].to_vec();
+            j.extend([0xFF, 0xC0, 0, 17, 8, 0, 8, 0, 16, 3]);
+            j.extend([1, 0x11, 0, 2, 0x11, tq, 3, 0x11, tq]);
+            j.extend(&gray[sof + 13..]);
+            j
+        };
+        for f in [optimize_jpeg, optimize_jpeg_baseline, crate::upright_jpeg] {
+            assert!(f(&file(1)).is_none());
+            // With a table for all of them, the result decodes the same.
+            let (j, out) = (file(0), f(&file(0)).unwrap());
+            let px = crate::decode_jpeg(&j).unwrap().pixels;
+            assert_eq!(crate::decode_jpeg(&out).unwrap().pixels, px);
+        }
     }
 
     #[test]

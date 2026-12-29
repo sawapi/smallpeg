@@ -285,16 +285,18 @@ fn filter<const N: usize>(
     across: impl Fn(&[u8], &mut [f32], &[Contrib]),
     finish: impl Fn(&[f32], &mut [u8]),
 ) -> Vec<u8> {
+    // On 32-bit targets the length can wrap around, to a result cut short.
+    let n = dw.checked_mul(N).expect("resized image too large");
+    let len = n.checked_mul(dh).expect("resized image too large");
     let cx = contributions(sw, dw);
     let cy = contributions(sh, dh);
     // Source row y, filtered across, is in row y % kept. The rows an
     // output row reads never start before those of the one above it.
-    let n = dw * N;
     let kept = cy.iter().map(|c| c.weights.len()).max().unwrap_or(1);
     let mut rows = vec![0f32; n * kept];
     let mut next = 0;
     let mut acc = vec![0f32; n];
-    let mut out = vec![0u8; n * dh];
+    let mut out = vec![0u8; len];
     for (c, o) in cy.iter().zip(out.chunks_exact_mut(n)) {
         next = next.max(c.start);
         while next < c.start + c.weights.len() {
@@ -324,7 +326,7 @@ fn filter<const N: usize>(
 /// Panics if `src.len()` is not exactly `sw * sh * 3`, or if any of the four
 /// dimensions is 0.
 pub fn resize_rgb(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
-    assert_eq!(src.len(), sw as usize * sh as usize * 3);
+    assert_eq!(src.len() as u64, crate::samples(sw, sh, 3));
     assert!(sw > 0 && sh > 0 && dw > 0 && dh > 0);
     resize_plane::<3>(
         src,
@@ -363,7 +365,7 @@ pub fn resize_rgb(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
 /// Panics if `src.len()` is not exactly `sw * sh * 3`, or if any of the four
 /// dimensions is 0.
 pub fn resize_rgb_linear(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
-    assert_eq!(src.len(), sw as usize * sh as usize * 3);
+    assert_eq!(src.len() as u64, crate::samples(sw, sh, 3));
     assert!(sw > 0 && sh > 0 && dw > 0 && dh > 0);
     resize_plane::<3>(
         src,
@@ -389,7 +391,7 @@ pub fn resize_rgb_linear(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<
 /// Panics if `src.len()` is not exactly `sw * sh`, or if any of the four
 /// dimensions is 0.
 pub fn resize_gray_linear(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
-    assert_eq!(src.len(), sw as usize * sh as usize);
+    assert_eq!(src.len() as u64, crate::samples(sw, sh, 1));
     assert!(sw > 0 && sh > 0 && dw > 0 && dh > 0);
     resize_plane::<1>(
         src,
@@ -414,7 +416,7 @@ pub fn resize_gray_linear(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec
 /// Panics if `src.len()` is not exactly `sw * sh`, or if any of the four
 /// dimensions is 0.
 pub fn resize_gray(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
-    assert_eq!(src.len(), sw as usize * sh as usize);
+    assert_eq!(src.len() as u64, crate::samples(sw, sh, 1));
     assert!(sw > 0 && sh > 0 && dw > 0 && dh > 0);
     resize_plane::<1>(
         src,
@@ -442,7 +444,7 @@ pub fn resize_gray(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
 /// Panics if `src.len()` is not exactly `sw * sh * 4`, or if any of the four
 /// dimensions is 0.
 pub fn resize_cmyk(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
-    assert_eq!(src.len(), sw as usize * sh as usize * 4);
+    assert_eq!(src.len() as u64, crate::samples(sw, sh, 4));
     assert!(sw > 0 && sh > 0 && dw > 0 && dh > 0);
     resize_plane::<4>(
         src,
@@ -462,7 +464,7 @@ pub fn resize_rgba(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
     if (sw, sh) == (dw, dh) || src.as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
         return resize_cmyk(src, sw, sh, dw, dh);
     }
-    assert_eq!(src.len(), sw as usize * sh as usize * 4);
+    assert_eq!(src.len() as u64, crate::samples(sw, sh, 4));
     assert!(sw > 0 && sh > 0 && dw > 0 && dh > 0);
     filter::<4>(
         src,
@@ -534,8 +536,8 @@ pub fn crop(
     rect: CropRect,
 ) -> Option<Vec<u8>> {
     assert!(channels > 0);
-    let (w, h) = (width as usize, height as usize);
-    assert_eq!(pixels.len(), w * h * channels);
+    let w = width as usize;
+    assert_eq!(pixels.len() as u64, crate::samples(width, height, channels));
     if rect.width == 0
         || rect.height == 0
         || rect.x.checked_add(rect.width)? > width
@@ -623,6 +625,13 @@ mod tests {
             }
         }
         assert_eq!(crop(&src, w, h, 3, r(0, 0, w, h)).unwrap(), src);
+    }
+
+    #[test]
+    #[should_panic(expected = "left == right")]
+    fn crop_checks_a_length_past_usize() {
+        // 2^64 samples, which is 0 in 64 bits.
+        crop(&[], 1 << 31, 1 << 31, 4, r(0, 0, 1, 1));
     }
 
     #[test]
