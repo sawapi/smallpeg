@@ -54,13 +54,13 @@ use std::fs;
 fn main() -> std::io::Result<()> {
     let input = fs::read("photo.jpg")?;
 
-    // None if it can't handle the file.
     match smallpeg::optimize_jpeg(&input) {
-        Some(output) if output.len() < input.len() => {
+        Ok(output) if output.len() < input.len() => {
             fs::write("photo.min.jpg", &output)?;
             println!("{} -> {} bytes", input.len(), output.len());
         }
-        _ => println!("photo.jpg can't be made smaller"),
+        Ok(_) => println!("photo.jpg can't be made smaller"),
+        Err(why) => println!("photo.jpg: {why}"),
     }
     Ok(())
 }
@@ -100,7 +100,7 @@ fn main() -> std::io::Result<()> {
 - **Decode**, read the header, fix EXIF orientation, crop and resize
   (Lanczos3, optionally in linear light).
 - **Handle untrusted input**: the decoders and the optimizer return
-  `None` instead of panicking, with limits checked before anything is
+  an error instead of panicking, with limits checked before anything is
   allocated.
 - **Build anywhere**: no dependencies, no `unsafe`, and it compiles for
   `wasm32-unknown-unknown` as is.

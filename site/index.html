@@ -179,7 +179,7 @@
         <article class="card">
           <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-shield"/></svg>
           <h3>Built for untrusted input</h3>
-          <p>Malformed files return <code>None</code> instead of panicking. Pixel and scan limits are checked before anything is allocated, and the JPEG parser is fuzzed weekly in CI.</p>
+          <p>Malformed files return an error instead of panicking. Pixel and scan limits are checked before anything is allocated, and the JPEG parser is fuzzed weekly in CI.</p>
         </article>
       </div>
     </section>
@@ -245,7 +245,7 @@ fn main() -&gt; std::io::Result&lt;()&gt; {
 }</code></pre>
           <pre role="tabpanel" id="ex-photo" aria-labelledby="tab-photo" hidden><code><span class="c">// Turn it upright, fit it in 1600 px, write a new JPEG without the EXIF</span>
 <span class="c">// but with its color profile, so a Display P3 photo keeps its colors</span>
-fn shrink(photo: &amp;[u8]) -&gt; Option&lt;Vec&lt;u8&gt;&gt; {
+fn shrink(photo: &amp;[u8]) -&gt; Result&lt;Vec&lt;u8&gt;, smallpeg::Error&gt; {
     let info = smallpeg::jpeg_info(photo)?;
     let img = smallpeg::decode_jpeg(photo)?;
     let (px, w, h) = smallpeg::apply_orientation(
@@ -256,7 +256,7 @@ fn shrink(photo: &amp;[u8]) -&gt; Option&lt;Vec&lt;u8&gt;&gt; {
     if let Some(icc) = smallpeg::jpeg_icc_profile(photo) {
         enc = enc.icc_profile(&amp;icc);
     }
-    Some(if img.channels == 1 {
+    Ok(if img.channels == 1 {
         enc.encode_gray(&amp;smallpeg::resize_gray_linear(&amp;px, w, h, nw, nh), nw, nh)
     } else {
         enc.encode_rgb(&amp;smallpeg::resize_rgb_linear(&amp;px, w, h, nw, nh), nw, nh)
@@ -265,8 +265,8 @@ fn shrink(photo: &amp;[u8]) -&gt; Option&lt;Vec&lt;u8&gt;&gt; {
 
 fn main() -&gt; std::io::Result&lt;()&gt; {
     match shrink(&amp;std::fs::read("photo.jpg")?) {
-        Some(jpeg) =&gt; std::fs::write("photo.small.jpg", jpeg),
-        None =&gt; Ok(println!("photo.jpg can't be read")),
+        Ok(jpeg) =&gt; std::fs::write("photo.small.jpg", jpeg),
+        Err(why) =&gt; Ok(println!("photo.jpg: {why}")),
     }
 }</code></pre>
           <pre role="tabpanel" id="ex-opt" aria-labelledby="tab-opt" hidden><code>use std::fs;
@@ -274,14 +274,14 @@ fn main() -&gt; std::io::Result&lt;()&gt; {
 fn main() -&gt; std::io::Result&lt;()&gt; {
     let input = fs::read("photo.jpg")?;
 
-    <span class="c">// None if it can't handle the file.</span>
     match smallpeg::optimize_jpeg(&amp;input) {
-        Some(output) if output.len() &lt; input.len() =&gt; {
+        Ok(output) if output.len() &lt; input.len() =&gt; {
             <span class="c">// strip_metadata(&amp;output) would drop EXIF and GPS position too.</span>
             fs::write("photo.min.jpg", &amp;output)?;
             println!("{} -&gt; {} bytes", input.len(), output.len());
         }
-        _ =&gt; println!("photo.jpg can't be made smaller"),
+        Ok(_) =&gt; println!("photo.jpg can't be made smaller"),
+        Err(why) =&gt; println!("photo.jpg: {why}"),
     }
     Ok(())
 }</code></pre>
