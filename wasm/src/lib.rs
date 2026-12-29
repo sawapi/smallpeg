@@ -5,8 +5,8 @@
 //! Every entry point still validates its arguments and reports a mismatch
 //! as a JavaScript `Error` instead of letting the library's assertions trap
 //! the WebAssembly instance. Functions that take untrusted JPEG bytes
-//! return `undefined` for input they cannot handle, like the Rust API's
-//! `None`.
+//! return `undefined` for input they cannot handle; `why_not` gives the
+//! reason the Rust API has.
 //!
 //! The crate builds two WebAssembly modules, so that code only one entry
 //! point needs is not loaded by the others: the default build is the main

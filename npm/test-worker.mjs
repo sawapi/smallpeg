@@ -48,6 +48,8 @@ export async function testWorker(web, jpeg) {
     await same("info", jpeg);
     await same("decode", jpeg);
     await same("decode", new Uint8Array([1, 2, 3])); // undefined comes back too
+    await same("whyNot", new Uint8Array([1, 2, 3]), "decode");
+    await same("whyNot", jpeg, "optimize");
     await same("applyOrientation", rgb, 6);
     await same("resize", rgb, 16, 12, { linear: true });
     await same("crop", rgb, { x: 1, y: 2, width: 3, height: 4 });
@@ -59,6 +61,7 @@ export async function testWorker(web, jpeg) {
     for (const [fn, ...args] of [
       ["encode", rgb, { quality: 0 }],
       ["info", "abc"],
+      ["whyNot", jpeg, "encode"],
       ["encode", { data: new Uint8Array(3 * 70000), width: 70000, height: 1 }],
     ]) {
       await assert.rejects(w.api[fn](...args), (e) => {

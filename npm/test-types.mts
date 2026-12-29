@@ -17,8 +17,9 @@ import initDefault, {
   optimize,
   resize,
   upright,
+  whyNot,
 } from "smallpeg";
-import type { Bytes, Channels, Image, ImageInput, JpegInfo } from "smallpeg";
+import type { Bytes, Channels, Image, ImageInput, JpegInfo, Reason } from "smallpeg";
 import * as web from "smallpeg/web";
 import { createWorker, type WorkerApi } from "smallpeg/worker";
 import initJxl, { toJxl, type JxlOptions, type JxlOutput } from "smallpeg/jxl";
@@ -63,6 +64,12 @@ if (i) {
   const p: boolean = i.progressive;
   void [c, o, p];
 }
+
+const why: Reason | undefined = whyNot(jpeg, "optimize");
+const word: "not-jpeg" | "damaged" | "unsupported" | "too-large" | undefined = why;
+// @ts-expect-error encode does not refuse files
+whyNot(jpeg, "encode");
+void word;
 
 // Images chain from one call to the next.
 const img: Image | undefined = decode(jpeg);

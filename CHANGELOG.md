@@ -11,7 +11,12 @@ entries before it record development that preceded publication.
   `decode_cmyk`, `optimize_jpeg`, `optimize_jpeg_baseline`, `upright_jpeg`
   and `jpeg_to_jxl`, their `_with` variants, `strip_metadata` and
   `jpeg_info`. Which files are refused has not changed. For the old
-  behavior, add `.ok()`. The npm package is as before.
+  behavior, add `.ok()`. In the npm package, the functions still
+  return `undefined`.
+- npm: `whyNot(jpeg, "decode")` tells why a function returned `undefined`:
+  `"not-jpeg"`, `"damaged"`, `"unsupported"` or `"too-large"`.
+- The `smallpeg` command tells a damaged file from an unsupported one, and
+  says so when a CMYK file can only be made smaller as it is.
 - `optimize_jpeg`, `optimize_jpeg_baseline` and `upright_jpeg` refuse a file
   without a quantization table for one of its components. Some decoders open
   such a file when no scan codes that component, but not what came out.

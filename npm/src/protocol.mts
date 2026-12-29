@@ -56,6 +56,7 @@ export const names = [
   "iccProfile",
   "info",
   "decode",
+  "whyNot",
   "applyOrientation",
   "resize",
   "crop",
