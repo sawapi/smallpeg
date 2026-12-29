@@ -81,14 +81,16 @@
 
           <!-- done -->
           <div class="done" aria-live="polite">
-            <figure class="peek" id="peek" tabindex="0" role="button" aria-label="Hold to see the original">
-              <img class="out" id="outImg" alt="Compressed result">
-              <img class="orig" id="origImg" alt="Original">
-              <figcaption id="peekLabel">Result · hold to see the original</figcaption>
+            <div class="preview">
+              <figure class="peek" id="peek" tabindex="0" role="button" aria-label="Hold to see the original">
+                <img class="out" id="outImg" alt="Compressed result">
+                <img class="orig" id="origImg" alt="Original">
+                <figcaption id="peekLabel">Result · hold to see the original</figcaption>
+              </figure>
               <button class="expand" id="expand" type="button" aria-label="Compare side by side" title="Compare side by side">
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12 3h5v5M8 17H3v-5M17 3l-6 6M3 17l6-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
               </button>
-            </figure>
+            </div>
             <p class="saving"><span id="pct"></span><small id="pctLabel"></small></p>
             <div class="bars">
               <div class="bar-row"><span>Before</span><div class="bar"><i id="barBefore"></i></div><b id="sizeBefore"></b></div>
@@ -150,7 +152,7 @@
       <div class="wrap stats">
         <div><b>−5 to −7%</b><span>on iPhone photos re-coded losslessly: smaller files, every pixel identical.</span></div>
         <div><b>0.17 s</b><span>to encode a 12-megapixel photo at quality 80 on one core (Apple M6, native build).</span></div>
-        <div><b>0</b><span>dependencies. About 240 KB of WebAssembly (90 KB compressed) for the browser and Node.</span></div>
+        <div><b>0</b><span>dependencies. About 240 KB of WebAssembly (about 100 KB compressed) for the browser and Node.</span></div>
       </div>
       <p class="wrap fine">Measured on the sample photos below. Your images will differ.</p>
     </section>
@@ -293,7 +295,7 @@ fn main() -&gt; std::io::Result&lt;()&gt; {
         </div>
         <p class="lang-note">From the command line there is nothing to install. This makes a JPEG smaller without changing a pixel; add <code>--quality 80 --max-width 1600</code> to encode it again, reduced to fit.</p>
         <div class="install"><code>npx smallpeg photo.jpg -o smaller.jpg</code><button class="copy-cmd" type="button" data-copy="npx smallpeg photo.jpg -o smaller.jpg">Copy</button></div>
-        <p class="lang-note">Node 22.12 or later, and current browsers through any bundler. One WebAssembly file of about 240 KB (90 KB compressed), no native binaries, TypeScript types included. The full API is in the <a href="https://github.com/sawapi/smallpeg/blob/main/docs/npm-api.md">JavaScript API documentation</a>.</p>
+        <p class="lang-note">Node 22.12 or later, and current browsers through any bundler. One WebAssembly file of about 240 KB (about 100 KB compressed), no native binaries, TypeScript types included. The full API is in the <a href="https://github.com/sawapi/smallpeg/blob/main/docs/npm-api.md">JavaScript API documentation</a>.</p>
         <div class="code-card">
           <div class="tabs" role="tablist" aria-label="JavaScript examples">
             <button role="tab" aria-selected="true" aria-controls="ex-node" id="tab-node">Lossless</button>
