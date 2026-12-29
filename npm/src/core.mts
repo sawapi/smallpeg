@@ -136,6 +136,7 @@ export interface Bindings {
   icc_profile: (jpeg: Uint8Array) => Uint8Array | undefined;
   info: (jpeg: Uint8Array) => GlueInfo | undefined;
   decode: (jpeg: Uint8Array) => GlueImage | undefined;
+  why_not: (jpeg: Uint8Array, f: number) => number;
   apply_orientation: (
     pixels: Uint8Array,
     width: number,
@@ -176,6 +177,26 @@ export type ParamsMatch<G extends Pick<Bindings, keyof Bindings>> = {
   [K in keyof Bindings]: Same<Parameters<G[K]>, Parameters<Bindings[K]>>;
 };
 
+// The place of each is what the wasm's `why_not` takes and returns.
+const REFUSABLE = ["optimize", "upright", "stripMetadata", "info", "decode"] as const;
+const REASONS = [undefined, "not-jpeg", "damaged", "unsupported", "too-large"] as const;
+
+/** The functions `whyNot` can be asked about. */
+export type Refusable = (typeof REFUSABLE)[number];
+
+/**
+ * Why a function returned `undefined` for a file:
+ *
+ * - `"not-jpeg"`: it does not start as a JPEG does.
+ * - `"damaged"`: it is cut short or contradicts itself.
+ * - `"unsupported"`: it may be fine, but is of a kind the function does not
+ *   handle, such as CMYK for `decode`.
+ * - `"too-large"`: it has over 100 megapixels, or over 128 scans.
+ *
+ * More may be added.
+ */
+export type Reason = NonNullable<(typeof REASONS)[number]>;
+
 /** The functions both entry points export. */
 export interface Api {
   encode(image: ImageInput, options?: EncodeOptions): Bytes;
@@ -185,6 +206,7 @@ export interface Api {
   iccProfile(jpeg: Uint8Array): Bytes | undefined;
   info(jpeg: Uint8Array): JpegInfo | undefined;
   decode(jpeg: Uint8Array): Image | undefined;
+  whyNot(jpeg: Uint8Array, fn: Refusable): Reason | undefined;
   applyOrientation(image: ImageInput, orientation: number): Image;
   resize(image: ImageInput, width: number, height: number, options?: ResizeOptions): Image;
   crop(image: ImageInput, rect: Rect): Image | undefined;
@@ -387,6 +409,16 @@ export function makeApi(glue: Bindings, ensureReady: () => void = () => {}): Api
     return img ? take(img) : undefined;
   }
 
+  function whyNot(jpeg: Uint8Array, fn: Refusable): Reason | undefined {
+    ensureReady();
+    const input = jpegBytes(jpeg);
+    const f = REFUSABLE.indexOf(fn);
+    if (f < 0) {
+      throw new TypeError(`smallpeg: the function must be one of ${REFUSABLE.map(show).join(", ")}, got ${show(fn)}`);
+    }
+    return REASONS[glue.why_not(input, f)];
+  }
+
   function applyOrientation(image: ImageInput, orientation: number): Image {
     ensureReady();
     if (typeof orientation !== "number") {
@@ -445,5 +477,5 @@ export function makeApi(glue: Bindings, ensureReady: () => void = () => {}): Api
     return [w!, h!];
   }
 
-  return { encode, optimize, upright, stripMetadata, iccProfile, info, decode, applyOrientation, resize, crop, fitWithin };
+  return { encode, optimize, upright, stripMetadata, iccProfile, info, decode, whyNot, applyOrientation, resize, crop, fitWithin };
 }

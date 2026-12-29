@@ -14,7 +14,9 @@ export type {
   JpegInfo,
   OptimizeOptions,
   Orientation,
+  Reason,
   Rect,
+  Refusable,
   ResizeOptions,
 } from "./core.mjs";
 export type { WorkerApi } from "./protocol.mjs";

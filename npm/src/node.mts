@@ -29,7 +29,9 @@ export type {
   JpegInfo,
   OptimizeOptions,
   Orientation,
+  Reason,
   Rect,
+  Refusable,
   ResizeOptions,
 } from "./core.mjs";
 
@@ -83,6 +85,22 @@ export const info: Api["info"] = api.info;
  * 100 megapixels.
  */
 export const decode: Api["decode"] = api.decode;
+/**
+ * Why a function returned `undefined` for a file, such as `"damaged"`, or
+ * `undefined` if it takes the file. The function is tried again on the
+ * file to find out, so ask only after it has refused one:
+ *
+ * ```js
+ * const image = decode(jpeg);
+ * if (!image) console.log(whyNot(jpeg, "decode"));
+ * ```
+ *
+ * It is a hint for the person with the file: damage can look like another
+ * reason.
+ *
+ * @throws {TypeError} if `fn` is not the name of one of those functions.
+ */
+export const whyNot: Api["whyNot"] = api.whyNot;
 /**
  * Turn pixels upright for an EXIF orientation (`info(jpeg).orientation`).
  * A number outside 1 to 8 leaves them as they are.

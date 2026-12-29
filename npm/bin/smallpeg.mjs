@@ -4,7 +4,7 @@ import { chmodSync, lstatSync, readFileSync, realpathSync, renameSync, rmSync, s
 import { dirname, join } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { parseArgs } from "node:util";
-import { applyOrientation, decode, encode, fitWithin, iccProfile, info, optimize, resize } from "../dist/node.mjs";
+import { applyOrientation, decode, encode, fitWithin, iccProfile, info, optimize, resize, whyNot } from "../dist/node.mjs";
 
 const usage = `smallpeg - make a JPEG smaller
 
@@ -106,6 +106,26 @@ function encodeAgain(jpeg, quality = 80, maxWidth = 65535, maxHeight = 65535) {
   return encode(image, { quality, iccProfile: iccProfile(jpeg) });
 }
 
+// Why `input` was refused, for the person who gave it.
+function refusal(input, again) {
+  switch (whyNot(input, again ? "decode" : "optimize")) {
+    case "not-jpeg":
+      return "not a JPEG";
+    case "damaged":
+      return "the JPEG is damaged or incomplete";
+    case "too-large": {
+      const { width, height } = info(input) ?? {};
+      if (width * height > 100_000_000) return `${width} x ${height} is over the limit of 100 megapixels`;
+      return "the JPEG is over the limits of what smallpeg takes";
+    }
+    default:
+      if (again && info(input)?.components === 4 && !whyNot(input, "optimize")) {
+        return "a CMYK JPEG cannot be encoded again; leave the options out to make it smaller as it is";
+      }
+      return "a kind of JPEG smallpeg cannot handle";
+  }
+}
+
 async function main() {
   const { values, positionals } = parse(process.argv.slice(2));
   if (values.help || process.argv.length === 2) {
@@ -128,8 +148,7 @@ async function main() {
   const input = positionals[0] === "-" ? await buffer(process.stdin) : readFileSync(positionals[0]);
   let output = again ? encodeAgain(input, quality, maxWidth, maxHeight) : optimize(input);
   if (!output) {
-    const what = !info(input) ? "not a JPEG smallpeg can read" : "a kind of JPEG smallpeg cannot handle";
-    throw new Failure(`${positionals[0]}: ${what}`);
+    throw new Failure(`${positionals[0]}: ${refusal(input, again)}`);
   }
   let note = "";
   if (output.length >= input.length) {

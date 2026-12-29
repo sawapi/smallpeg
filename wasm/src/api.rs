@@ -147,6 +147,28 @@ pub fn encode(
     })
 }
 
+/// Why function `f` (numbered as `REFUSABLE` in npm/src/core.mts) refuses a
+/// file, as its place in `REASONS` there, or 0 if it takes it.
+#[wasm_bindgen]
+pub fn why_not(jpeg: &[u8], f: u8) -> u8 {
+    use smallpeg::Error;
+    let refused = match f {
+        0 => smallpeg::optimize_jpeg_baseline(jpeg).err(),
+        1 => smallpeg::upright_jpeg(jpeg).err(),
+        2 => smallpeg::strip_metadata(jpeg).err(),
+        3 => smallpeg::jpeg_info(jpeg).err(),
+        _ => smallpeg::decode_jpeg(jpeg).err(),
+    };
+    match refused {
+        None => 0,
+        Some(Error::NotJpeg) => 1,
+        Some(Error::Damaged) => 2,
+        Some(Error::TooLarge) => 4,
+        // Unsupported, and any reason added without a name here.
+        Some(_) => 3,
+    }
+}
+
 /// Lossless re-coding; `baseline` forces sequential output.
 #[wasm_bindgen]
 pub fn optimize(jpeg: &[u8], baseline: bool) -> Option<Vec<u8>> {

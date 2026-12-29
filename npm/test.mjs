@@ -29,6 +29,8 @@ function gradient(w, h, channels) {
   return px;
 }
 
+const sofAt = (jpeg) => jpeg.findIndex((b, i) => b === 0xff && (jpeg[i + 1] === 0xc0 || jpeg[i + 1] === 0xc2));
+
 function run(lib, name) {
   const [width, height] = [96, 64];
 
@@ -124,6 +126,26 @@ function run(lib, name) {
   assert.equal(lib.decode(new Uint8Array([1, 2, 3])), undefined);
   assert.equal(lib.optimize(new Uint8Array([0xff, 0xd8, 0xff])), undefined);
   assert.equal(lib.info(new Uint8Array(0)), undefined);
+
+  // Why, in the words of the Rust API's `Error`.
+  const jpeg = lib.encode(rgb);
+  const cmyk = readFileSync(new URL("../fuzz/seeds/cmyk.jpg", import.meta.url));
+  const huge = Uint8Array.from(jpeg);
+  huge.fill(0xff, sofAt(huge) + 5, sofAt(huge) + 9);
+  const functions = ["optimize", "upright", "stripMetadata", "info", "decode"];
+  for (const [what, file, ...reasons] of [
+    ["fine", jpeg, undefined, undefined, undefined, undefined, undefined],
+    ["empty", new Uint8Array(0), ...Array(5).fill("not-jpeg")],
+    ["cut short", jpeg.slice(0, 20), ...Array(5).fill("damaged")],
+    ["CMYK", cmyk, undefined, undefined, undefined, undefined, "unsupported"],
+    ["huge", huge, "too-large", "too-large", undefined, undefined, "too-large"],
+  ]) {
+    assert.deepEqual(functions.map((f) => lib.whyNot(file, f)), reasons, what);
+    assert.deepEqual(functions.map((f) => lib[f](file) === undefined), reasons.map((r) => r !== undefined), what);
+  }
+  assert.throws(() => lib.whyNot(jpeg, "encode"), /^TypeError: smallpeg: the function must be one of "optimize", .*, got "encode"$/);
+  assert.throws(() => lib.whyNot(jpeg), TypeError);
+  assert.throws(() => lib.whyNot("abc", "info"), TypeError);
 
   // Pixel helpers return images that chain.
   assert.deepEqual(lib.fitWithin(4000, 3000, 1600, 1600), [1600, 1200]);
@@ -280,7 +302,7 @@ function runJxl(lib, name) {
   // The flag is what happened, not what was asked for: a frame header with
   // sampling factors the format cannot carry converts as an image only.
   const odd = gray.slice();
-  const sof = odd.findIndex((b, i) => b === 0xff && (odd[i + 1] === 0xc0 || odd[i + 1] === 0xc2));
+  const sof = sofAt(odd);
   assert.equal(odd[sof + 11], 0x11);
   odd[sof + 11] = 0x41;
   const imageOnly = lib.toJxl(odd);
