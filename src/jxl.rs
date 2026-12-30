@@ -14,6 +14,8 @@
 
 use crate::error::Error;
 use crate::optimize::{Limits, Parsed, parse_and_decode};
+use crate::parallel;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod bits;
 mod entropy;
@@ -52,10 +54,12 @@ use frame::Frame;
 /// }
 /// ```
 ///
-/// It runs on one thread whatever the features, and takes about 4 to 12
-/// bytes of memory per pixel besides the JPEG, more for
-/// full chroma, fine quantization and noisy images: a 24-megapixel photo
-/// needs about 100 to 300 MB. [`JxlOptions::limits`] bounds the frame it
+/// With the `parallel` feature it uses several threads
+/// ([`JxlOptions::threads`]), except to read the JPEG; the output is the
+/// same. It takes about 4 to 12 bytes of memory per pixel besides the
+/// JPEG, more for full chroma, fine quantization and noisy images: a
+/// 24-megapixel photo needs about 100 to 300 MB, and each thread adds
+/// about 4 MB. [`JxlOptions::limits`] bounds the frame it
 /// accepts. What the file holds besides the image (comments, application
 /// segments, data after the end) is held once more for the
 /// reconstruction data, and a result in a container (with that data,
@@ -111,6 +115,11 @@ pub struct JxlOptions {
     /// carried over all the same, and [`JxlOutput::reconstruction`] is
     /// false. Output with it is a JPEG XL container holding a `jbrd` box.
     pub reconstruction: bool,
+    /// Number of worker threads used with the `parallel` feature, as in
+    /// [`Encoder::threads`](crate::Encoder::threads): 0, the default, is
+    /// the available cores up to 8. Small images use fewer. The output is
+    /// the same for any count.
+    pub threads: usize,
 }
 
 impl Default for JxlOptions {
@@ -118,6 +127,7 @@ impl Default for JxlOptions {
         JxlOptions {
             limits: Limits::default(),
             reconstruction: true,
+            threads: 0,
         }
     }
 }
@@ -134,6 +144,12 @@ impl JxlOptions {
         self.reconstruction = on;
         self
     }
+
+    /// Set [`threads`](JxlOptions::threads).
+    pub fn threads(mut self, n: usize) -> Self {
+        self.threads = n;
+        self
+    }
 }
 
 /// [`jpeg_to_jxl`] with options. Experimental in the same way.
@@ -141,19 +157,36 @@ pub fn jpeg_to_jxl_with(data: &[u8], options: &JxlOptions) -> Result<JxlOutput, 
     let p = parse_and_decode(data, &options.limits)?;
     let mut f = Frame::new(&p, (1, 1))?;
     let meta = Meta::read(data, &p);
-    let mut jbrd = (options.reconstruction)
-        .then(|| recon::data(data, &p, &meta))
-        .flatten();
-    // A grayscale JPEG whose frame header has other sampling factors than
-    // 1x1 needs them in the frame for a decoder to write them back.
+    let threads = parallel::threads(options.threads, f.blocks());
+    let rebuild = || recon::data(data, &p, &meta);
     let hv = frame::gray_sampling(data, &p);
-    if jbrd.is_some() && p.comps.len() == 1 && hv != (1, 1) {
-        match Frame::new(&p, hv) {
-            Ok(with) => f = with,
-            Err(_) => jbrd = None,
+    let (jbrd, codestream) = if !options.reconstruction {
+        (None, f.encode(&meta, &AtomicUsize::new(threads)))
+    } else if p.comps.len() == 1 && hv != (1, 1) {
+        // A grayscale JPEG whose frame header has other sampling factors
+        // than 1x1 needs them in the frame for a decoder to write them
+        // back, so whether it can is settled first.
+        let mut jbrd = rebuild();
+        if jbrd.is_some() {
+            match Frame::new(&p, hv) {
+                Ok(with) => f = with,
+                Err(_) => jbrd = None,
+            }
         }
-    }
-    let codestream = f.encode(&meta);
+        (jbrd, f.encode(&meta, &AtomicUsize::new(threads)))
+    } else {
+        // Side by side; the frame gets the other thread when it is done.
+        let free = AtomicUsize::new(threads.saturating_sub(1).max(1));
+        parallel::join(
+            threads,
+            || {
+                let jbrd = rebuild();
+                free.store(threads, Ordering::Relaxed);
+                jbrd
+            },
+            || f.encode(&meta, &free),
+        )
+    };
     let level = codestream_level(
         p.width.into(),
         p.height.into(),
@@ -323,6 +356,42 @@ mod tests {
                 fnv(&out.data)
             });
             assert_eq!(got, [with, without], "{name}: {got:#018x?}");
+        }
+    }
+
+    /// Color, grayscale, and grayscale whose frame header has sampling
+    /// factors, which goes its own way; with and without reconstruction.
+    #[test]
+    fn output_is_identical_for_every_thread_count() {
+        let (w, h) = (1031u32, 701u32);
+        let mut s = 0x2545_f491u32;
+        let mut noise = || {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            (s >> 28) as u8
+        };
+        let rgb: Vec<u8> = (0..w * h * 3)
+            .map(|i| (i % w / 6 + i / w / 20) as u8 / 2 + noise())
+            .collect();
+        let gray = &rgb[..(w * h) as usize];
+        let e = || crate::Encoder::new(85);
+        let plain = e().encode_gray(gray, w, h);
+        let mut sampled = plain.clone();
+        let sof = (sampled.windows(2)).position(|b| b == [0xFF, 0xC0] || b == [0xFF, 0xC2]);
+        sampled[sof.unwrap() + 11] = 0x22;
+        let color = [crate::Sampling::S420, crate::Sampling::S444]
+            .map(|s| e().sampling(s).encode_rgb(&rgb, w, h));
+        for (i, jpeg) in color.iter().chain([&plain, &sampled]).enumerate() {
+            for rec in [true, false] {
+                let options = JxlOptions::default().reconstruction(rec);
+                let of = |t| jpeg_to_jxl_with(jpeg, &options.threads(t)).unwrap();
+                let one = of(1);
+                assert_eq!(one.reconstruction, rec, "{i}");
+                for t in [2, 3, 8, 0, usize::MAX] {
+                    assert!(one == of(t), "{i} {rec} differs at {t} threads");
+                }
+            }
         }
     }
 
