@@ -1514,7 +1514,8 @@ pub(crate) fn encode_parsed(placed: Placed, p: Parsed, allow_progressive: bool) 
         .enumerate()
         .map(|(i, c)| Component {
             blocks: c.blocks,
-            raw: Vec::new(),
+            raw: Default::default(),
+            ac_freq: [0; 256],
             table_class: usize::from(i != 0),
             bw: c.bw,
             aw: c.aw,

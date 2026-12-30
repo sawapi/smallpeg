@@ -157,7 +157,7 @@ pub use resize::{
 };
 pub use upright::{upright_jpeg, upright_jpeg_with};
 
-use crate::component::{Component, dct_quant, interleave_order};
+use crate::component::{Component, Halves, dct_block, interleave_order};
 use crate::dct::dequant_scale;
 use crate::document::encode_document;
 use crate::quant::{
@@ -320,12 +320,11 @@ const DERING_CAP_MAX: f32 = 64.0;
 const COEF_MAX: f32 = 1023.0;
 const DERING_SWEEPS: u32 = 10;
 
-/// Output slots for one band of MCU rows: (quantized, pre-rounding) blocks
-/// per component.
+/// Output slots for one band of MCU rows, per component: its blocks and the
+/// counts of their AC symbols (see `dct_block`).
 struct RowsOut<'a> {
-    y: (&'a mut [[i16; 64]], &'a mut [[f32; 64]]),
-    cb: (&'a mut [[i16; 64]], &'a mut [[f32; 64]]),
-    cr: (&'a mut [[i16; 64]], &'a mut [[f32; 64]]),
+    raw: [Halves<'a>; 3],
+    ac_freq: &'a mut [[u32; 256]; 3],
 }
 
 // The lines below are functions of their own, not inlined: a WebAssembly
@@ -700,12 +699,20 @@ impl Encoder {
             let ypw = lbw * 8;
             let cpw = mcu_w * 8;
             let (luma_row, chroma_row) = (lbw * v2, mcu_w);
-            for (c, row) in comps.iter_mut().zip([luma_row, chroma_row, chroma_row]) {
-                c.blocks = vec![[0; 64]; row * mcu_h];
-                c.raw = vec![[0.0; 64]; row * mcu_h];
+            // The `high` parts in a row, so that they leave one piece of free
+            // memory behind.
+            let rows = [luma_row, chroma_row, chroma_row];
+            for (c, row) in comps.iter_mut().zip(rows) {
+                c.raw.low = vec![[0; 64]; row * mcu_h];
+            }
+            for (c, row) in comps.iter_mut().zip(rows) {
+                c.raw.high = vec![[0; 64]; row * mcu_h];
             }
             let encode_rows = |first: usize, out: RowsOut<'_>| {
-                let RowsOut { y, cb, cr } = out;
+                let RowsOut {
+                    raw: [y, mut cb, mut cr],
+                    ac_freq: [y_freq, cb_freq, cr_freq],
+                } = out;
                 let mut ystrip = vec![0f32; ypw * 8 * v2];
                 let mut cbstrip = vec![0f32; cpw * 8];
                 let mut crstrip = vec![0f32; cpw * 8];
@@ -752,11 +759,9 @@ impl Encoder {
                             crstrip[r * cpw + w..(r + 1) * cpw].fill(lr);
                         }
                     }
-                    let (yb, yr) = (
-                        &mut y.0[k * luma_row..][..luma_row],
-                        &mut y.1[k * luma_row..][..luma_row],
-                    );
-                    let mut slot = 0;
+                    let mut slots = y.0[k * luma_row..][..luma_row]
+                        .iter_mut()
+                        .zip(&mut y.1[k * luma_row..][..luma_row]);
                     for br in 0..v2 {
                         for bx in 0..lbw {
                             for yy in 0..8 {
@@ -768,26 +773,17 @@ impl Encoder {
                             if let Some(d) = &der {
                                 d.apply(&mut px);
                             }
-                            dct_quant(&mut px, &recip_l, &mut yb[slot], &mut yr[slot]);
-                            slot += 1;
+                            if let Some(slot) = slots.next() {
+                                dct_block(&mut px, &recip_l, slot, y_freq);
+                            }
                         }
                     }
-                    for (strip, (blocks, raw)) in [
-                        (
-                            &cbstrip,
-                            (
-                                &mut cb.0[k * chroma_row..][..chroma_row],
-                                &mut cb.1[k * chroma_row..][..chroma_row],
-                            ),
-                        ),
-                        (
-                            &crstrip,
-                            (
-                                &mut cr.0[k * chroma_row..][..chroma_row],
-                                &mut cr.1[k * chroma_row..][..chroma_row],
-                            ),
-                        ),
+                    for (strip, raw, freq) in [
+                        (&cbstrip, &mut cb, &mut *cb_freq),
+                        (&crstrip, &mut cr, &mut *cr_freq),
                     ] {
+                        let low = &mut raw.0[k * chroma_row..][..chroma_row];
+                        let high = &mut raw.1[k * chroma_row..][..chroma_row];
                         for bx in 0..mcu_w {
                             for yy in 0..8 {
                                 let row = &strip[yy * cpw + bx * 8..][..8];
@@ -795,7 +791,8 @@ impl Encoder {
                                     *d = sv - 128.0;
                                 }
                             }
-                            dct_quant(&mut px, &recip_c, &mut blocks[bx], &mut raw[bx]);
+                            let slot = (&mut low[bx], &mut high[bx]);
+                            dct_block(&mut px, &recip_c, slot, freq);
                         }
                     }
                 }
@@ -807,32 +804,24 @@ impl Encoder {
                     unreachable!("RGB encodes three components")
                 };
                 let band = mcu_h.div_ceil(workers);
-                let bands = cy
-                    .blocks
-                    .chunks_mut(band * luma_row)
-                    .zip(cy.raw.chunks_mut(band * luma_row))
-                    .zip(
-                        ccb.blocks
-                            .chunks_mut(band * chroma_row)
-                            .zip(ccb.raw.chunks_mut(band * chroma_row)),
-                    )
-                    .zip(
-                        ccr.blocks
-                            .chunks_mut(band * chroma_row)
-                            .zip(ccr.raw.chunks_mut(band * chroma_row)),
-                    )
+                let mut freqs = vec![[[0u32; 256]; 3]; workers];
+                let bands = (cy.raw.chunks_mut(band * luma_row))
+                    .zip(ccb.raw.chunks_mut(band * chroma_row))
+                    .zip(ccr.raw.chunks_mut(band * chroma_row))
+                    .zip(&mut freqs)
                     .enumerate()
-                    .map(|(i, (((yb, yr), cb), cr))| {
-                        (
-                            i * band,
-                            RowsOut {
-                                y: (yb, yr),
-                                cb,
-                                cr,
-                            },
-                        )
+                    .map(|(i, (((y, cb), cr), ac_freq))| {
+                        let raw = [y, cb, cr];
+                        (i * band, RowsOut { raw, ac_freq })
                     });
                 parallel::for_each(bands, |(first, out)| encode_rows(first, out));
+                for freq in &freqs {
+                    for (c, freq) in [&mut *cy, ccb, ccr].into_iter().zip(freq) {
+                        for (sum, n) in c.ac_freq.iter_mut().zip(freq) {
+                            *sum += n;
+                        }
+                    }
+                }
             }
             comps
         };
