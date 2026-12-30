@@ -3,6 +3,7 @@
 
 use crate::error::Error;
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::Meta;
 use super::bits::{Bits, ceil_log2, pack_signed};
@@ -13,6 +14,7 @@ use super::modular::{
     modular_header, split, stream_tokens,
 };
 use crate::optimize::Parsed;
+use crate::parallel::workers;
 use crate::quant::ZIGZAG;
 
 const NON_ZERO_BUCKETS: u32 = 37;
@@ -375,7 +377,15 @@ impl<'a> Frame<'a> {
         self.ch.iter().all(|c| c.hs == 0 && c.vs == 0)
     }
 
-    pub(super) fn encode(&self, meta: &Meta) -> Vec<u8> {
+    /// How many blocks the frame is wide times high.
+    pub(super) fn blocks(&self) -> usize {
+        self.xblocks * self.yblocks
+    }
+
+    /// The codestream. `free` is how many threads it may use, looked at
+    /// again before each stage that uses them; the output is the same for
+    /// any number.
+    pub(super) fn encode(&self, meta: &Meta, free: &AtomicUsize) -> Vec<u8> {
         let mut w = Bits::default();
         self.headers(&mut w, meta);
         self.frame_header(&mut w);
@@ -617,14 +627,26 @@ impl<'a> Frame<'a> {
                 }
             }
         };
-        let mut hist = vec![[0u32; 64]; 3 * 8 * LOCAL];
-        let mut t: Vec<AcToken> = Vec::new();
-        for g in 0..num_groups {
-            group(g, &mut |block| {
-                for t in block {
-                    hist[t.place() * LOCAL + t.local() as usize][hybrid(t.value()).0] += 1;
+        let mut hists = workers(
+            free.load(Ordering::Relaxed),
+            num_groups,
+            || vec![[0u32; 64]; 3 * 8 * LOCAL],
+            |hist, g| {
+                group(g, &mut |block| {
+                    for t in block {
+                        hist[t.place() * LOCAL + t.local() as usize][hybrid(t.value()).0] += 1;
+                    }
+                });
+            },
+        )
+        .into_iter();
+        let mut hist = hists.next().unwrap();
+        for other in hists {
+            for (all, h) in hist.iter_mut().zip(&other) {
+                for (all, n) in all.iter_mut().zip(h) {
+                    *all += n;
                 }
-            });
+            }
         }
         let nfine = fb.fine.len() + 1;
         let bctx = BlockCtx::new(fine, choose_block_ctx(&hist, nfine));
@@ -708,20 +730,26 @@ impl<'a> Frame<'a> {
         let acc = write_histograms_of(&mut hfg, hists);
 
         // ---- pass groups
-        let mut pass_sections = Vec::new();
-        for g in 0..num_groups {
-            let mut s = Bits::default();
-            t.clear();
-            group(g, &mut |block| t.extend_from_slice(block));
-            acc.put_all(&mut s, t.iter().map(|t| t.coded(&block_ctx, bctx.num)));
-            pass_sections.push(s);
-        }
+        let done = workers(
+            free.load(Ordering::Relaxed),
+            num_groups,
+            || (Vec::<AcToken>::new(), Vec::new()),
+            |(t, sections), g| {
+                let mut s = Bits::default();
+                t.clear();
+                group(g, &mut |block| t.extend_from_slice(block));
+                acc.put_all(&mut s, t.iter().map(|t| t.coded(&block_ctx, bctx.num)));
+                sections.push((g, s));
+            },
+        );
+        let mut pass_sections: Vec<(usize, Bits)> = done.into_iter().flat_map(|d| d.1).collect();
+        pass_sections.sort_unstable_by_key(|s| s.0);
 
         // ---- TOC and sections
         let mut sections = vec![lfg];
         sections.extend(lf_sections);
         sections.push(hfg);
-        sections.extend(pass_sections);
+        sections.extend(pass_sections.into_iter().map(|s| s.1));
         w.bit(false); // TOC not permuted
         w.pad();
         if num_groups == 1 {
