@@ -22,8 +22,7 @@ entries before it record development that preceded publication.
   one, a page of text 7.8 and 13 ms. The files are the same.
   `JxlOptions::threads` sets the number, as `Encoder::threads` does.
 - Lossless optimization takes 6 to 10% less time for most images measured,
-  and 11 to 19% less in WebAssembly; encoding, 3 to 6% and 5 to 10% less.
-  The files are the same.
+  and 11 to 19% less in WebAssembly. The files are the same.
 - Encoding takes about a third less memory for photographs: 6.5 bytes per
   pixel instead of 9.8, and 13 instead of 19.6 at 4:4:4. In WebAssembly a
   12-megapixel photo takes 78 MB instead of 117. Noise at the highest
