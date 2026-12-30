@@ -21,7 +21,6 @@ entries before it record development that preceded publication.
   machine an 8-megapixel photo took 71 ms with four threads and 151 ms with
   one, a page of text 7.8 and 13 ms. The files are the same.
   `JxlOptions::threads` sets the number, as `Encoder::threads` does.
-- The documentation lists the JPEGs that are not converted to JPEG XL.
 - Lossless optimization takes 6 to 10% less time for most images measured,
   and 11 to 19% less in WebAssembly; encoding, 3 to 6% and 5 to 10% less.
   The files are the same.
