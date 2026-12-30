@@ -8,7 +8,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::Meta;
 use super::bits::{Bits, ceil_log2, pack_signed};
-use super::entropy::{Tokens, hybrid, write_context_map, write_histograms, write_histograms_of};
+use super::entropy::{
+    FINE, FINE_TOKENS, PLAIN, Tokens, regroup, used_len, write_context_map, write_histograms,
+    write_histograms_of,
+};
 use super::icc::write_icc;
 use super::modular::{
     Node, PRED_GRADIENT, PRED_WEIGHTED, PRED_ZERO, PROP_STREAM, PROP_WP, Tree, dc_tree,
@@ -145,12 +148,87 @@ impl AcToken {
     }
 }
 
+/// `FINE` tokens that every context has room to count.
+const LOW: usize = 64;
+
+/// The AC tokens' symbols (of the split `FINE`), counted by place and local
+/// context, `place * LOCAL + local`.
+struct Counts {
+    low: Vec<[u32; LOW]>,
+    /// The others, which few contexts have: which of `high` a context's
+    /// are, plus one; 0 for none.
+    at: Vec<u16>,
+    high: Vec<[u32; FINE_TOKENS - LOW]>,
+}
+
+impl Counts {
+    fn new() -> Counts {
+        Counts {
+            low: vec![[0; LOW]; 3 * 8 * LOCAL],
+            at: vec![0; 3 * 8 * LOCAL],
+            high: Vec::new(),
+        }
+    }
+
+    /// Counts token `t` in context `i`.
+    fn count(&mut self, i: usize, t: usize) {
+        match t.checked_sub(LOW) {
+            None => self.low[i][t] += 1,
+            Some(t) => self.high_of(i)[t] += 1,
+        }
+    }
+
+    fn high_of(&mut self, i: usize) -> &mut [u32; FINE_TOKENS - LOW] {
+        if self.at[i] == 0 {
+            self.high.push([0; FINE_TOKENS - LOW]);
+            self.at[i] = self.high.len() as u16;
+        }
+        &mut self.high[self.at[i] as usize - 1]
+    }
+
+    fn add(&mut self, other: &Counts) {
+        for (all, h) in self.low.iter_mut().zip(&other.low) {
+            for (all, n) in all.iter_mut().zip(h) {
+                *all += n;
+            }
+        }
+        for (i, &at) in other.at.iter().enumerate().filter(|x| *x.1 > 0) {
+            let h = &other.high[at as usize - 1];
+            for (all, n) in self.high_of(i).iter_mut().zip(h) {
+                *all += n;
+            }
+        }
+    }
+
+    /// Calls `each` with every context that occurs, in order, and its
+    /// histogram up to the last token.
+    fn each(&self, mut each: impl FnMut(usize, &[u32])) {
+        for (i, low) in self.low.iter().enumerate() {
+            if self.at[i] > 0 {
+                let h = [&low[..], &self.high[self.at[i] as usize - 1]].concat();
+                each(i, &h[..used_len(&h)]);
+            } else if low.iter().fold(0, |a, &c| a | c) > 0 {
+                each(i, &low[..used_len(low)]);
+            }
+        }
+    }
+}
+
 /// How many block contexts each channel gets (Y, Cb, Cr order): the
 /// grouping of the `f` fine buckets with the least estimated cost, within
-/// the format's limit of 16 in all. `hist` counts the AC tokens' symbols
-/// by place and local context, `place * LOCAL + local`.
-fn choose_block_ctx(hist: &[[u32; 64]], f: usize) -> [usize; 3] {
-    let used: Vec<bool> = hist.iter().map(|h| h.iter().any(|&c| c > 0)).collect();
+/// the format's limit of 16 in all.
+fn choose_block_ctx(counts: &Counts, f: usize) -> [usize; 3] {
+    // The estimate is made with `PLAIN` tokens.
+    let mut plain: Vec<[u32; 64]> = Vec::new();
+    // Which of them a context has, plus one; 0 for none.
+    let mut place = vec![0; 3 * 8 * LOCAL];
+    counts.each(|i, h| {
+        let (h, _) = regroup(h, PLAIN);
+        let mut one = [0; 64];
+        one[..h.len()].copy_from_slice(&h);
+        plain.push(one);
+        place[i] = plain.len();
+    });
     // The bits of a context's symbols, and a third of what its own code
     // would take to describe: contexts that are alike share one later.
     let cost = |h: &[u32; 64]| {
@@ -171,13 +249,16 @@ fn choose_block_ctx(hist: &[[u32; 64]], f: usize) -> [usize; 3] {
                     let mut total = 0.0;
                     for g in 0..k {
                         for l in 0..LOCAL {
-                            let mut group = (0..f).filter(|&b| b * k / f == g);
-                            if !group.any(|b| used[(c * 8 + b) * LOCAL + l]) {
+                            let mut group = (0..f)
+                                .filter(|&b| b * k / f == g)
+                                .map(|b| place[(c * 8 + b) * LOCAL + l])
+                                .filter(|&at| at > 0);
+                            let Some(first) = group.next() else {
                                 continue; // costs nothing
-                            }
-                            let mut h = [0u32; 64];
-                            for b in (0..f).filter(|&b| b * k / f == g) {
-                                for (x, y) in h.iter_mut().zip(&hist[(c * 8 + b) * LOCAL + l]) {
+                            };
+                            let mut h = plain[first - 1];
+                            for at in group {
+                                for (x, y) in h.iter_mut().zip(&plain[at - 1]) {
                                     *x += y;
                                 }
                             }
@@ -453,7 +534,7 @@ impl<'a> Frame<'a> {
                 trace
                     .iter()
                     .zip(&t)
-                    .map(|(&(c, p), &(_, v))| (c, p, hybrid(v).0 as u8)),
+                    .map(|(&(c, p), &(_, v))| (c, p, PLAIN.of(v).0 as u8)),
             );
         }
         drop(dc_planes);
@@ -637,26 +718,23 @@ impl<'a> Frame<'a> {
         let mut hists = workers(
             free.load(Ordering::Relaxed),
             num_groups,
-            || vec![[0u32; 64]; 3 * 8 * LOCAL],
-            |hist, g| {
+            Counts::new,
+            |counts, g| {
                 group(g, &mut |block| {
                     for t in block {
-                        hist[t.place() * LOCAL + t.local() as usize][hybrid(t.value()).0] += 1;
+                        let i = t.place() * LOCAL + t.local() as usize;
+                        counts.count(i, FINE.of(t.value()).0);
                     }
                 });
             },
         )
         .into_iter();
-        let mut hist = hists.next().unwrap();
+        let mut counts = hists.next().unwrap();
         for other in hists {
-            for (all, h) in hist.iter_mut().zip(&other) {
-                for (all, n) in all.iter_mut().zip(h) {
-                    *all += n;
-                }
-            }
+            counts.add(&other);
         }
         let nfine = fb.fine.len() + 1;
-        let bctx = BlockCtx::new(fine, choose_block_ctx(&hist, nfine));
+        let bctx = BlockCtx::new(fine, choose_block_ctx(&counts, nfine));
         let block_ctx: [u32; 24] = std::array::from_fn(|p| match p % 8 {
             b if b < nfine => bctx.get(p / 8, b),
             _ => 0, // no such bucket
@@ -721,19 +799,16 @@ impl<'a> Frame<'a> {
         }
         let num_ac = bctx.num * (NON_ZERO_BUCKETS + ZERO_DENSITY_CONTEXTS);
         let mut hists = vec![Vec::new(); num_ac as usize];
-        for (i, h) in hist.iter().enumerate() {
-            let Some(last) = h.iter().rposition(|&c| c > 0) else {
-                continue;
-            };
+        counts.each(|i, h| {
             let token = AcToken::new((i % LOCAL) as u32, (i / LOCAL) as u8, 0);
             let c = token.coded(&block_ctx, bctx.num).0;
             let to: &mut Vec<u32> = &mut hists[c as usize];
-            to.resize(to.len().max(last + 1), 0);
+            to.resize(to.len().max(h.len()), 0);
             for (t, &c) in to.iter_mut().zip(h) {
                 *t += c;
             }
-        }
-        drop(hist);
+        });
+        drop(counts);
         let acc = write_histograms_of(&mut hfg, hists);
 
         // ---- pass groups
