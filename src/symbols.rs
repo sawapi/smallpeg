@@ -888,7 +888,7 @@ mod tests {
         }
         let c = Component {
             blocks,
-            raw: Vec::new(),
+            raw: Default::default(),
             ac_freq: [0; 256],
             table_class: 0,
             bw,

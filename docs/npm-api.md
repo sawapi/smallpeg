@@ -246,9 +246,12 @@ your own buffers, that is about:
 |---|---|---|
 | `decode` | 3 | 37 MB |
 | `optimize` | 6 | 70 MB |
-| `encode`, gray | 7 | 85 MB |
-| `encode` | 12 | 145 MB |
-| `encode` with `fullColor` | 22 | 265 MB |
+| `encode`, gray | 4 | 52 MB |
+| `encode` | 6 | 78 MB |
+| `encode` with `fullColor` | 13 | 155 MB |
+
+`encode` takes more for noisy images at high quality: at most 8, 12 and 24
+bytes, for noise at quality 100.
 
 To give the memory back, run the call in a [worker](#in-a-web-worker) and
 terminate it, or in Node in a process or worker thread of its own.

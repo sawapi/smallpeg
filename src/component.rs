@@ -8,9 +8,9 @@ use crate::symbols::for_each_ac_symbol;
 pub(crate) struct Component {
     /// Quantized coefficients per block, already in zigzag order.
     pub(crate) blocks: Vec<[i16; 64]>,
-    /// The coefficients before rounding, one per block, until the trellis
-    /// turns them into `blocks`. Empty before and after.
-    pub(crate) raw: Vec<RawBlock>,
+    /// The coefficients before rounding, until the trellis turns them into
+    /// `blocks`.
+    pub(crate) raw: RawBlocks,
     /// AC symbols of `raw`, plainly rounded: what the trellis estimates the
     /// cost of symbols from.
     pub(crate) ac_freq: [u32; 256],
@@ -40,7 +40,10 @@ impl Component {
     ) -> Component {
         Component {
             blocks: Vec::new(),
-            raw: Vec::with_capacity(nblocks),
+            raw: RawBlocks {
+                low: Vec::with_capacity(nblocks),
+                high: Vec::with_capacity(nblocks),
+            },
             ac_freq: [0; 256],
             table_class: if qt_id == 0 { 0 } else { 1 },
             bw,
@@ -54,73 +57,97 @@ impl Component {
 
     /// DCT one level-shifted 8x8 block and append it.
     pub(crate) fn push_block(&mut self, px: &mut [f32; 64], recip: &[f32; 64]) {
-        self.raw.push(dct_block(px, recip, &mut self.ac_freq));
+        let (mut low, mut high) = ([0; 64], [0; 64]);
+        dct_block(px, recip, (&mut low, &mut high), &mut self.ac_freq);
+        self.raw.low.push(low);
+        self.raw.high.push(high);
     }
 }
 
 /// Coefficients before rounding (DCT value / quant step) in zigzag order, so
-/// that the trellis can price alternative roundings. Each `f32` is kept as
-/// two halves: that way the final coefficients, which take half the room,
-/// can go into the same memory (`quantize`).
-pub(crate) type RawBlock = [[i16; 64]; 2];
+/// that the trellis can price alternative roundings. The first 32 of a block
+/// are in `low`, the others in `high`, each `f32` as two halves: that way
+/// the final coefficients, which take half the room, can go into the memory
+/// of `low` (`quantize`). To have both at once would be the encoder's peak.
+#[derive(Default)]
+pub(crate) struct RawBlocks {
+    pub(crate) low: Vec<[i16; 64]>,
+    pub(crate) high: Vec<[i16; 64]>,
+}
 
-fn pack(t: &[f32; 64]) -> RawBlock {
-    let mut raw = [[0; 64]; 2];
-    for (d, v) in raw
-        .as_flattened_mut()
-        .as_chunks_mut::<2>()
-        .0
-        .iter_mut()
-        .zip(t)
-    {
-        let bits = v.to_bits();
-        *d = [bits as i16, (bits >> 16) as i16];
+/// The `low` and `high` of some blocks.
+pub(crate) type Halves<'a> = (&'a mut [[i16; 64]], &'a mut [[i16; 64]]);
+
+impl RawBlocks {
+    /// How many blocks there are.
+    pub(crate) fn len(&self) -> usize {
+        self.low.len()
     }
-    raw
+
+    /// Chunks of `n` blocks.
+    pub(crate) fn chunks_mut(&mut self, n: usize) -> impl Iterator<Item = Halves<'_>> {
+        self.low.chunks_mut(n).zip(self.high.chunks_mut(n))
+    }
+
+    /// The coefficients of each block.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = [f32; 64]> {
+        self.low.iter().zip(&self.high).map(|(l, h)| unpack(l, h))
+    }
+
+    /// The DC value of block `i`.
+    #[inline]
+    pub(crate) fn dc(&self, i: usize) -> f32 {
+        join([self.low[i][0], self.low[i][1]])
+    }
+
+    /// The final blocks: `f(index, coefficients)`, on up to `threads`
+    /// threads.
+    pub(crate) fn quantize(
+        self,
+        threads: usize,
+        f: impl Fn(usize, &[f32; 64]) -> [i16; 64] + Sync,
+    ) -> Vec<[i16; 64]> {
+        let RawBlocks { mut low, high } = self;
+        // Blocks are independent, so chunks of them on separate threads give
+        // the same in any interleaving.
+        let chunk = low.len().div_ceil(threads).max(1);
+        let chunks = low.chunks_mut(chunk).zip(high.chunks(chunk)).enumerate();
+        crate::parallel::for_each(chunks, |(t, (low, high))| {
+            for (i, (low, high)) in low.iter_mut().zip(high).enumerate() {
+                *low = f(t * chunk + i, &unpack(low, high));
+            }
+        });
+        low
+    }
 }
 
 #[inline]
-pub(crate) fn unpack(raw: &RawBlock) -> [f32; 64] {
-    let halves = raw.as_flattened().as_chunks::<2>().0;
-    std::array::from_fn(|i| {
-        let [lo, hi] = halves[i];
-        f32::from_bits(lo as u16 as u32 | (hi as u16 as u32) << 16)
-    })
+fn join([a, b]: [i16; 2]) -> f32 {
+    f32::from_bits(a as u16 as u32 | (b as u16 as u32) << 16)
 }
 
-/// The DC value of a block.
+// One plain loop for each half, which the compiler turns into vector moves.
 #[inline]
-pub(crate) fn raw_dc(raw: &RawBlock) -> f32 {
-    f32::from_bits(raw[0][0] as u16 as u32 | (raw[0][1] as u16 as u32) << 16)
-}
-
-/// Turns `raw` into the final blocks with `f(index, coefficients)`, on up to
-/// `threads` threads. The blocks go into the memory `raw` has, whose other
-/// half is then freed: both at once would be the encoder's peak.
-pub(crate) fn quantize(
-    raw: Vec<RawBlock>,
-    threads: usize,
-    f: impl Fn(usize, &[f32; 64]) -> [i16; 64] + Sync,
-) -> Vec<[i16; 64]> {
-    let n = raw.len();
-    // Blocks are independent, so chunks of them on separate threads give the
-    // same in any interleaving. Each chunk fills its first half.
-    let chunk = n.div_ceil(threads).max(1);
-    let mut blocks = raw.into_flattened();
-    let chunks = blocks.chunks_mut(2 * chunk).enumerate();
-    crate::parallel::for_each(chunks, |(t, slots)| {
-        for i in 0..slots.len() / 2 {
-            let raw = unpack(&[slots[2 * i], slots[2 * i + 1]]);
-            slots[i] = f(t * chunk + i, &raw);
+fn unpack(low: &[i16; 64], high: &[i16; 64]) -> [f32; 64] {
+    let mut t = [0f32; 64];
+    let (first, last) = t.split_at_mut(32);
+    for (t, half) in [(first, low), (last, high)] {
+        for (t, &v) in t.iter_mut().zip(half.as_chunks().0) {
+            *t = join(v);
         }
-    });
-    for start in (chunk..n).step_by(chunk) {
-        let end = (start + chunk).min(n);
-        blocks.copy_within(2 * start..start + end, start);
     }
-    blocks.truncate(n);
-    blocks.shrink_to_fit();
-    blocks
+    t
+}
+
+#[inline]
+fn pack(t: &[f32; 64], (low, high): (&mut [i16; 64], &mut [i16; 64])) {
+    let (first, last) = t.split_at(32);
+    for (t, half) in [(first, low), (last, high)] {
+        for (d, v) in half.as_chunks_mut().0.iter_mut().zip(t) {
+            let bits = v.to_bits();
+            *d = [bits as i16, (bits >> 16) as i16];
+        }
+    }
 }
 
 /// `f32::round`, inline: on WebAssembly the standard one is a function call.
@@ -140,13 +167,14 @@ pub(crate) fn ac_activity(raw: &[f32; 64], qt: &[u16; 64]) -> f32 {
     a
 }
 
-/// DCT one level-shifted 8x8 block, and count the AC symbols it has when
-/// plainly rounded.
+/// DCT one level-shifted 8x8 block into `out` (see `RawBlocks`), and count
+/// the AC symbols it has when plainly rounded.
 pub(crate) fn dct_block(
     px: &mut [f32; 64],
     recip: &[f32; 64],
+    out: (&mut [i16; 64], &mut [i16; 64]),
     ac_freq: &mut [u32; 256],
-) -> RawBlock {
+) {
     fdct8x8(px);
     let mut t = [0f32; 64];
     let mut zz = [0i16; 64];
@@ -160,7 +188,7 @@ pub(crate) fn dct_block(
         zz[i] = round(t[i]) as i16;
     }
     for_each_ac_symbol(&zz, |sym, _, _| ac_freq[sym as usize] += 1);
-    pack(&t)
+    pack(&t, out);
 }
 
 /// Block emission order for an interleaved scan: per MCU, each component's
@@ -220,10 +248,17 @@ mod tests {
     fn quantize_keeps_every_block_in_place() {
         for n in [0usize, 1, 2, 5, 16, 33] {
             let of = |i: usize| std::array::from_fn(|k| (i * 64 + k) as f32 * -0.37);
-            let raw: Vec<RawBlock> = (0..n).map(|i| pack(&of(i))).collect();
-            assert!(raw.iter().enumerate().all(|(i, r)| raw_dc(r) == of(i)[0]));
             for threads in [1, 2, 3, 7, 40] {
-                let blocks = quantize(raw.clone(), threads, |i, t| {
+                let mut raw = RawBlocks {
+                    low: vec![[0; 64]; n],
+                    high: vec![[0; 64]; n],
+                };
+                for (i, out) in raw.low.iter_mut().zip(&mut raw.high).enumerate() {
+                    pack(&of(i), out);
+                }
+                assert!((0..n).all(|i| raw.dc(i) == of(i)[0]));
+                assert!(raw.iter().enumerate().all(|(i, t)| t == of(i)));
+                let blocks = raw.quantize(threads, |i, t| {
                     assert_eq!(*t, of(i));
                     t.map(|v| v as i16)
                 });

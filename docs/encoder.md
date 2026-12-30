@@ -88,9 +88,9 @@ core of an Apple M6 (native build), an 8-megapixel phone photo
 re-code of the same file takes about 0.1 s. WebAssembly is somewhat
 slower than native.
 
-Besides the pixels passed in, encoding takes about 10 bytes of memory
-per pixel with the default 4:2:0 chroma subsampling and 20 to 22 with
-full-resolution color (4:4:4), the most at quality 100 on noise. With
+Besides the pixels passed in, encoding takes about 7 bytes of memory
+per pixel with the default 4:2:0 chroma subsampling and 13 with
+full-resolution color (4:4:4), up to 11 and 22 for noise at quality 100. With
 the `parallel` feature, add up to the size of the output.
 
 Sources of the techniques and tables are listed in

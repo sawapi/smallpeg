@@ -1,7 +1,7 @@
 //! Assembling a complete JPEG from quantized components: trellis
 //! passes, then the baseline and progressive candidates.
 
-use crate::component::{Component, flatten_padding, quantize, raw_dc, round, unpack};
+use crate::component::{Component, flatten_padding, round};
 use crate::huffman::{BitWriter, HuffTable, build_huff_table, emit_dht};
 use crate::math::{exp, ln, pow};
 use crate::progressive::encode_progressive_scans;
@@ -59,7 +59,7 @@ pub(crate) fn encode_document(
         .collect();
     for &(ci, bi) in order {
         let c = &comps[ci];
-        let dc = raw_dc(&c.raw[bi]);
+        let dc = c.raw.dc(bi);
         let prev = dcs[ci].last().map_or(0, |v| round(*v) as i32);
         freqs[c.table_class * 2][category(round(dc) as i32 - prev) as usize] += 1;
         dcs[ci].push(dc);
@@ -84,7 +84,7 @@ pub(crate) fn encode_document(
             let mut logs = vec![0f32; c.raw.len()];
             let mut sum = 0f64;
             for (bi, raw) in c.raw.iter().enumerate() {
-                let a = crate::component::ac_activity(&unpack(raw), qt);
+                let a = crate::component::ac_activity(&raw, qt);
                 logs[bi] = ln(a + 1.0);
                 sum += logs[bi] as f64;
             }
@@ -108,7 +108,7 @@ pub(crate) fn encode_document(
             let bh = n / c.bw;
             let mut var = vec![0f32; n];
             for (bi, raw) in c.raw.iter().enumerate() {
-                let a = crate::component::ac_activity(&unpack(raw), qt);
+                let a = crate::component::ac_activity(&raw, qt);
                 var[bi] = a / 64.0;
             }
             let mut m = vec![aq_boost; n];
@@ -156,7 +156,7 @@ pub(crate) fn encode_document(
             };
         let m = &mults[ci];
         let aqm = &aq_mults[ci];
-        c.blocks = quantize(std::mem::take(&mut c.raw), threads, |bi, raw| {
+        c.blocks = std::mem::take(&mut c.raw).quantize(threads, |bi, raw| {
             let mut lb = if m.is_empty() { lam } else { lam * m[bi] };
             if !aqm.is_empty() {
                 lb *= aqm[bi];
