@@ -21,7 +21,10 @@ entries before it record development that preceded publication.
   machine an 8-megapixel photo took 71 ms with four threads and 151 ms with
   one, a page of text 7.8 and 13 ms. The files are the same.
   `JxlOptions::threads` sets the number, as `Encoder::threads` does.
-- The documentation lists the JPEGs that are not converted to JPEG XL.
+- The command takes `-q` for `--quality`, and says so when the folder of the
+  output does not exist or cannot be written to.
+- The documentation lists the JPEGs that are not converted to JPEG XL, and
+  says that `strip_metadata` loses an orientation that only the XMP has.
 
 ## 0.21.0
 
