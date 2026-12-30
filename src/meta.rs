@@ -224,7 +224,8 @@ fn segment(out: &mut Vec<u8>, marker: u8, payload: &[u8]) {
 /// (without its thumbnail), an ICC profile, the Adobe APP14 color-transform segment, and all tables
 /// and scans byte-for-byte. If the EXIF data carried an orientation other
 /// than 1, a minimal EXIF segment with only that tag (26 bytes) takes its
-/// place, so photos keep displaying upright.
+/// place, so photos keep displaying upright. (An orientation that only the
+/// XMP has, which some viewers use, is lost with it.)
 ///
 /// Lossless and cheap (no decoding): the result decodes to exactly the
 /// same pixels. Composes with the optimizer:

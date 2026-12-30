@@ -1,7 +1,7 @@
 // The `smallpeg` command, run as npx does: through a symlink.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -149,7 +149,14 @@ try {
   fails(/a kind of JPEG smallpeg cannot handle/, "arithmetic.jpg", "-o", "no.jxl");
   fails(/65535 x 65535 is over the limit/, "huge.jpg", "-o", "no.jxl");
   fails(/ENOENT/, "missing.jpg", "-o", "no.jpg");
-  fails(/ENOENT/, "in.jpg", "-o", "nowhere/no.jpg");
+  fails(/^smallpeg: nowhere\/no\.jpg: there is no folder nowhere$/m, "in.jpg", "-o", "nowhere/no.jpg");
+  works("in.jpg", "-o", "q.jpg", "-q", "50");
+  works("in.jpg", "-o", "quality.jpg", "--quality=50");
+  assert.ok(readFileSync(at("q.jpg")).equals(readFileSync(at("quality.jpg"))));
+  if (!windows && process.getuid() !== 0) {
+    mkdirSync(at("locked"), { mode: 0o500 });
+    fails(/^smallpeg: locked\/no\.jpg: cannot be written \(EACCES\)$/m, "in.jpg", "-o", "locked/no.jpg");
+  }
   fails(/one input file/, "in.jpg", "small.jpg", "-o", "no.jpg");
   fails(/one input file/, "-o", "no.jpg");
   fails(/--help/, "in.jpg", "-o", "no.jpg", "--qualty", "50");

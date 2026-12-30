@@ -16,7 +16,7 @@ copied.
 With any of these the image is encoded again. It is turned upright, and
 keeps its color profile but no other metadata (EXIF, GPS position):
 
-- `--quality <n>`: 1 to 100, default 80.
+- `-q <n>`, `--quality <n>`: 1 to 100, default 80.
 - `--max-width <n>`, `--max-height <n>`: reduce to fit, keeping the aspect
   ratio. Images are never enlarged.
 
@@ -139,7 +139,8 @@ need them.
 
 Remove EXIF (including GPS position), XMP, thumbnails, comments, other
 metadata and anything after the end of the image, without touching the
-image data. Keeps the color profile and orientation.
+image data. Keeps the color profile and the orientation the EXIF gives; one
+that only the XMP has, which some viewers use, is lost.
 Returns `undefined` if the file cannot be parsed.
 
 ## `iccProfile(jpeg)`
