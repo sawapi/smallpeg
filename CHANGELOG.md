@@ -12,8 +12,9 @@ entries before it record development that preceded publication.
   in `.jxl`. It used to put a JPEG under that name, as it did for `.png`,
   `.webp` and other image formats it does not write; those are refused now.
 - JPEG XL files are smaller: most photographs and documents by up to 1%,
-  photographs with noise by 2 to 10%, and sheet music, the best case found,
-  by 8 to 13%. Some files under 500 bytes grow by a byte or two.
+  photographs full of fine detail by 2 to 6%, ones that had been saved as
+  JPEG before by 2 to 10%, and sheet music, the best case found, by 8 to
+  13%. Some files under 500 bytes grow by a byte or two.
 - Converting to JPEG XL takes about 9 to 13% less time in native builds
   and 5 to 17% less in WebAssembly, on the images measured.
 - With the `parallel` feature, `jpeg_to_jxl` uses several threads. On one
