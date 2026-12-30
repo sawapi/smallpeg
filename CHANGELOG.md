@@ -14,7 +14,10 @@ entries before it record development that preceded publication.
   percent of the size before and documents a little better; above that,
   files are 3 to 20% larger, and better. The `Photo` tables for luma and
   chroma now differ, for RGB, grayscale and CMYK. `AnnexK` output has not
-  changed.
+  changed, apart from the next point.
+- White paper stays white: at many qualities up to 50, and with `AnnexK`
+  up to 67, areas of pure white decoded as 254 or a little less. Files at
+  those qualities change by up to about 2% in size.
 - `Photo` is now the better preset for documents and scans too; the
   documentation recommended `AnnexK` for them.
 - **Breaking (Rust):** functions that read a JPEG say why they refuse one.
