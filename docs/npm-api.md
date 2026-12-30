@@ -33,8 +33,8 @@ file. The command exits with 1 and a message on standard error if it fails.
 | `"smallpeg"` | Node, and browsers through a bundler (resolves to the browser build there) |
 | `"smallpeg/web"` | Browsers and bundlers, explicitly |
 | `"smallpeg/worker"` | Browsers and bundlers: the same functions run in a Web Worker ([below](#in-a-web-worker)) |
-| `"smallpeg/jxl"`, `"smallpeg/jxl/web"` | Experimental: JPEG to JPEG XL ([below](#experimental-jpeg-xl)), with a `.wasm` file of its own |
-| `"smallpeg/jxl/worker"` | Experimental: that conversion run in a Web Worker ([below](#jpeg-xl-in-a-web-worker)), in browsers and bundlers |
+| `"smallpeg/jxl"`, `"smallpeg/jxl/web"` | JPEG to JPEG XL ([below](#jpeg-xl)), with a `.wasm` file of its own |
+| `"smallpeg/jxl/worker"` | That conversion run in a Web Worker ([below](#jpeg-xl-in-a-web-worker)), in browsers and bundlers |
 
 The first two export the same functions. The browser build has to load its `.wasm`
 file before use:
@@ -355,11 +355,13 @@ smallpeg.terminate(); // when done
   in an inconsistent state: later calls reject, and `terminate()` it and
   create a new one to go on.
 
-## Experimental: JPEG XL
+## JPEG XL
 
 `smallpeg/jxl` recompresses a JPEG as JPEG XL without changing the image.
-It is experimental: the function and its output may change in any
-release.
+Chrome 155, Firefox 158 and Safari 17 and later display the result. The
+package writes JPEG XL but does not read it: getting the JPEG back takes a
+JPEG XL decoder that can rebuild JPEG files. The bytes of the output may
+change in any release; the image does not.
 
 ```js
 import { init, toJxl } from "smallpeg/jxl";

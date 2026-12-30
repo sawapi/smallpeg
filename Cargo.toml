@@ -10,7 +10,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/sawapi/smallpeg"
 homepage = "https://sawapi.github.io/smallpeg/"
 readme = "README.md"
-keywords = ["jpeg", "encoder", "image", "compression"]
+keywords = ["jpeg", "encoder", "image", "compression", "jxl"]
 categories = ["multimedia::images", "compression"]
 # The published package is the library plus its one example.
 # Leading slashes anchor each pattern at the root (npm/ has its own copies).
@@ -25,14 +25,14 @@ include = [
 ]
 
 [package.metadata.docs.rs]
-# Show the experimental JPEG XL functions in the documentation.
+# Show the JPEG XL functions in the documentation.
 features = ["jxl"]
 
 [features]
 # Multithreaded encoding (std::thread only, still zero dependencies).
 # Not available on wasm32-unknown-unknown; leave off there.
 parallel = []
-# JPEG to JPEG XL recompression. Experimental: may change in any release.
+# JPEG to JPEG XL recompression.
 jxl = []
 
 [[example]]

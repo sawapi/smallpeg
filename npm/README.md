@@ -18,6 +18,8 @@ TypeScript types.
 smallpeg does one job: making JPEG files small. It fits when you want to
 
 - shrink JPEGs you already have without changing a pixel,
+- store JPEGs as JPEG XL, smaller still, and be able to get the original
+  files back,
 - compress photos in the browser, before upload or without uploading them
   at all,
 - write small JPEGs on a server without a native module: the package is
@@ -91,6 +93,23 @@ const jpeg = encode({ data, width, height }, { quality: 80 });
 writeFileSync("gradient.jpg", jpeg);
 ```
 
+Convert a JPEG to JPEG XL. The image is the same, a photo comes out about
+10% smaller than the optimized JPEG, and a JPEG XL decoder can write the
+original file back byte for byte when `reconstruction` is true. Chrome 155,
+Firefox 158 and Safari 17 and later display it.
+
+```js
+import { readFileSync, writeFileSync } from "node:fs";
+import { toJxl } from "smallpeg/jxl";
+
+const output = toJxl(readFileSync("photo.jpg")); // undefined if it can't convert the file
+
+if (output) {
+  writeFileSync("photo.jxl", output.data);
+  console.log(`original can be rebuilt: ${output.reconstruction}`);
+}
+```
+
 ## Browser
 
 ```js
@@ -128,6 +147,9 @@ const jpeg = await smallpeg.encode(pixels, { quality: 80 });
 
 - **Encode** gray, RGB or RGBA pixels, such as a canvas `ImageData`.
 - **Optimize** an existing JPEG losslessly: same pixels, fewer bytes.
+- **Recompress as JPEG XL** (`smallpeg/jxl`): the same image in a smaller
+  file, from which a JPEG XL decoder can write the original JPEG back byte
+  for byte.
 - **Turn upright** a phone photo by its EXIF orientation, losslessly.
 - **Strip metadata** such as EXIF and GPS position, keeping the color
   profile and orientation.
@@ -151,9 +173,9 @@ const jpeg = await smallpeg.encode(pixels, { quality: 80 });
 | `fitWithin(width, height, maxWidth, maxHeight)` | `[width, height]` that fits |
 | `init(wasm?)`, `initSync(bytes)` | Load the WebAssembly module (browser build; no-ops in Node) |
 | `createWorker({ wasm? })` (from `/worker`) | The functions above returning promises, run in a Web Worker; `ready`, `terminate()` |
-| `toJxl(jpeg, { reconstruction })` (from `/jxl`, experimental) | `{ data, reconstruction }`: the JPEG as JPEG XL with the same image, or `undefined` |
-| `whyNot(jpeg, "toJxl")` (from `/jxl`, experimental) | Why `toJxl` returned `undefined`, as above |
-| `createWorker({ wasm? })` (from `/jxl/worker`, experimental) | `toJxl` and `whyNot` returning promises, run in a Web Worker; `ready`, `terminate()` |
+| `toJxl(jpeg, { reconstruction })` (from `/jxl`) | `{ data, reconstruction }`: the JPEG as JPEG XL with the same image, or `undefined` |
+| `whyNot(jpeg, "toJxl")` (from `/jxl`) | Why `toJxl` returned `undefined`, as above |
+| `createWorker({ wasm? })` (from `/jxl/worker`) | `toJxl` and `whyNot` returning promises, run in a Web Worker; `ready`, `terminate()` |
 
 Images are plain `{ data, width, height, channels }` objects, and every
 image a function returns can be passed to the next. Details, options and

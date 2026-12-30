@@ -1,6 +1,6 @@
 // Worker entry point for `smallpeg/jxl` (browsers and bundlers): its
 // functions run in a Web Worker, which loads that entry point's wasm, not the main
-// one. Experimental like the function.
+// one.
 
 import type { JxlApi } from "./jxl-core.mjs";
 import { type InWorker, jxlArgs, jxlNames } from "./protocol.mjs";
@@ -26,8 +26,6 @@ export type JxlWorkerApi = InWorker<JxlApi>;
  * order. Errors reject the promise with the same kind of error the
  * function throws. `wasm` in the options is the file of
  * `smallpeg/jxl` (`jxl-web/smallpeg_jxl_wasm_bg.wasm`), not the main one.
- *
- * Experimental: this may change in any release.
  *
  * @throws {TypeError} where Web Workers are not available (such as Node).
  */

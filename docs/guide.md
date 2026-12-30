@@ -140,7 +140,7 @@ the frame size declared in the header, not the file size, so for input you
 do not control, check `jpeg_info` first or pass a `Limits` to the `_with`
 variants (`decode_jpeg_with`, `optimize_jpeg_with`, `upright_jpeg_with`, ...). `Limits` caps the
 frame's pixel count (100 megapixels by default) and the number of
-progressive scans. All of them, and the experimental `jpeg_to_jxl`, are fuzzed
+progressive scans. All of them, and `jpeg_to_jxl`, are fuzzed
 weekly in CI.
 
 `Error` says why a file was refused:
@@ -155,7 +155,7 @@ weekly in CI.
 Damage can look like another reason, so treat it as a hint for the person
 with the file. More reasons may be added.
 
-## JPEG XL (experimental)
+## JPEG XL
 
 With the `jxl` feature, `jpeg_to_jxl` recompresses a JPEG as JPEG XL. The
 JPEG's coefficients are stored as they are, so the image is the same and
@@ -188,9 +188,11 @@ Not converted:
 - over 100 megapixels or 128 scans, unless `JxlOptions::limits` allows
   more (`Error::TooLarge`)
 
-The feature is outside the crate's compatibility promise: the functions
-and their output may change in any release. From JavaScript it is
-`smallpeg/jxl` ([npm-api.md](npm-api.md#experimental-jpeg-xl)).
+Chrome 155, Firefox 158 and Safari 17 and later display JPEG XL. smallpeg
+writes it but does not read it: getting the JPEG back takes a JPEG XL
+decoder that can rebuild JPEG files. The bytes of the output may change in
+any release; the image does not. From JavaScript it is `smallpeg/jxl`
+([npm-api.md](npm-api.md#jpeg-xl)).
 
 ## Threads
 
