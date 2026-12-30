@@ -246,6 +246,21 @@ const AQ_BOOST: f32 = 1.0;
 const DEADZONE_ALPHA: f32 = 0.0; // masking-direction boost lost to SSIM2; keep off
 const DEADZONE_CAP: f32 = 2.0;
 
+/// The coarsest DC step up to `step` with which flat white (DC 1016) decodes
+/// as 255, not 254 or less: paper keeps its color. All blocks share the
+/// step, so white around text stays the same white. At qualities up
+/// to 47 (`Photo`) or 67 (`AnnexK`) this can make the DC step finer.
+fn exact_white(step: u16) -> u16 {
+    let exact = |s: i32| {
+        let white = (1016 + s / 2) / s * s;
+        // A sample is the DC over 8, rounded, then clamped to 255. White
+        // may not lie about halfway between two levels, where the DC
+        // trellis is free to pick the lower one.
+        white > 1012 && (white - 1016).abs() * 5 <= s * 2
+    };
+    (1..=step).rev().find(|&s| exact(s as i32)).unwrap_or(1)
+}
+
 /// Chroma trellis lambda scale per preset. Annex K's chroma steps are ~6x
 /// coarser than luma, so step-unit distortion undervalues the real pixel
 /// error of dropping a chroma coefficient — full-strength chroma trellis
@@ -391,7 +406,7 @@ impl Encoder {
     /// The luma and chroma tables at this quality.
     fn quant_tables(&self) -> [[u16; 64]; 2] {
         let q = self.quality;
-        match self.quant {
+        let mut tables = match self.quant {
             QuantPreset::AnnexK => {
                 [&BASE_QT_LUMA, &BASE_QT_CHROMA].map(|b| scaled_quant_table(b, q))
             }
@@ -405,7 +420,9 @@ impl Encoder {
                 }
                 t
             }
-        }
+        };
+        tables[0][0] = exact_white(tables[0][0]);
+        tables
     }
 
     /// Progressive output is the default: the scan script is optimized per
@@ -1011,6 +1028,44 @@ mod tests {
                 assert_eq!(dqt_tables(&jpg).len(), tables, "q{q}");
                 let img = image::load_from_memory(&jpg).unwrap().to_rgb8();
                 assert!(psnr(&rgb, &img) > 25.0, "q{q}");
+            }
+        }
+    }
+
+    /// On a page with ink, where the DC of a white block is not free of its
+    /// neighbors as on a blank one.
+    #[test]
+    fn white_paper_is_exact_at_every_quality() {
+        let (w, h) = (160usize, 64usize);
+        // Strokes in every third block; the others are all white.
+        let ink = |x: usize, y: usize| x / 8 % 3 == 1 && y / 8 % 2 == 1 && (x * 5 + y) % 7 < 3;
+        let page: Vec<u8> = (0..w * h)
+            .map(|i| if ink(i % w, i / w) { 20 } else { 255 })
+            .collect();
+        let rgb: Vec<u8> = page.iter().flat_map(|&v| [v; 3]).collect();
+        let cmyk: Vec<u8> = page.iter().flat_map(|&v| [255, 255, 255, v]).collect();
+        let (pw, ph) = (w as u32, h as u32);
+        let check = |px: &[u8], n: usize, what: &str| {
+            for (i, p) in px.chunks_exact(n).enumerate() {
+                if i / w / 8 % 2 == 0 {
+                    assert!(p.iter().all(|&v| v == 255), "{what} pixel {i}: {p:?}");
+                }
+            }
+        };
+        for q in 1..=100 {
+            for preset in [QuantPreset::Photo, QuantPreset::AnnexK] {
+                let e = Encoder::new(q)
+                    .quant_preset(preset)
+                    .sampling(Sampling::S444);
+                let what = format!("q{q} {preset:?}");
+                for j in [e.encode_rgb(&rgb, pw, ph), e.encode_gray(&page, pw, ph)] {
+                    let ours = decode_jpeg(&j).unwrap();
+                    check(&ours.pixels, ours.channels as usize, &what);
+                    let img = image::load_from_memory(&j).unwrap().to_rgb8();
+                    check(&img, 3, &what);
+                }
+                let j = e.encode_cmyk(&cmyk, pw, ph, Some(AdobeTransform::Cmyk));
+                check(&decode_cmyk(&j).unwrap().pixels, 4, &what);
             }
         }
     }
