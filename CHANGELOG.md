@@ -5,6 +5,11 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+## 0.21.0
+
+Smaller files at equal quality, and errors that say why. Rust code that reads
+JPEGs needs small changes; the npm functions work as before.
+
 - `Encoder` makes smaller files at equal quality with its default tables:
   on images not used to choose them, 1.5% (DSSIM) to 8% (SSIMULACRA2) for
   photographs at 4:2:0, with butteraugli unchanged, and 5 to 8% for
@@ -25,7 +30,8 @@ entries before it record development that preceded publication.
   `NotJpeg`, `Damaged`, `Unsupported` or `TooLarge`: `decode_jpeg`,
   `decode_cmyk`, `optimize_jpeg`, `optimize_jpeg_baseline`, `upright_jpeg`
   and `jpeg_to_jxl`, their `_with` variants, `strip_metadata` and
-  `jpeg_info`. Which files are refused has not changed. For the old
+  `jpeg_info`. Which files are refused has not changed, apart from one
+  kind below. For the old
   behavior, add `.ok()`. In the npm package, the functions still
   return `undefined`.
 - npm: `whyNot(jpeg, "decode")` tells why a function returned `undefined`:
@@ -43,7 +49,7 @@ entries before it record development that preceded publication.
 - The same image and settings give the same file on every system. In about
   1 in 15,000 generated images, `Encoder` wrote other bytes on macOS than on
   npm, because the system's logarithm and power functions round
-  differently. What it writes on macOS is unchanged. `jpeg_to_jxl` had the
+  differently. `jpeg_to_jxl` had the
   same difference; in about 1 in 3,500 it now writes another file than
   0.20.0 did, up to 73 bytes smaller or 27 larger.
 - npm: bundling `smallpeg/worker` with webpack no longer warns about a

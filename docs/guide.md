@@ -165,7 +165,7 @@ the optimized JPEG. Unless turned off with
 decoder needs to write the original JPEG back byte for byte.
 
 ```toml
-smallpeg = { version = "0.20", features = ["jxl"] }
+smallpeg = { version = "0.21", features = ["jxl"] }
 ```
 
 ```rust
@@ -194,5 +194,5 @@ output is byte-identical for any thread count. `optimize_jpeg` and
 the default number. It is not available on `wasm32-unknown-unknown`.
 
 ```toml
-smallpeg = { version = "0.20", features = ["parallel"] }
+smallpeg = { version = "0.21", features = ["parallel"] }
 ```
