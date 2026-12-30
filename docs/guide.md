@@ -11,7 +11,7 @@ use smallpeg::{Encoder, QuantPreset, Sampling};
 
 let jpeg = Encoder::new(85)                // quality 1..=100
     .sampling(Sampling::S420)              // or S444: full-resolution chroma
-    .quant_preset(QuantPreset::Photo)      // default; AnnexK suits scans and documents
+    .quant_preset(QuantPreset::Photo)      // default
     .progressive(true)                     // default; the smaller of progressive and
                                            // baseline is kept
     .encode_rgb(&rgb, width, height);
@@ -58,7 +58,7 @@ without decoding it to pixels, so there is no loss of quality, and sets the tag 
 1, for viewers that ignore EXIF:
 
 ```rust
-if let Some(up) = smallpeg::upright_jpeg(&jpeg) {
+if let Ok(up) = smallpeg::upright_jpeg(&jpeg) {
     // same pixels, upright; the entropy coding is optimized too
 }
 ```
@@ -70,7 +70,7 @@ It moves whole blocks of the compressed image, so an axis it mirrors must
 be a whole number of MCUs (8 or 16 pixels in most files). Otherwise the
 last partial row or column (up to 15 pixels in most files) is cut off: a
 5712 x 4284 photo with orientation 6 comes out 4272 x 5712. An image
-smaller than one MCU on such an axis returns `None`.
+smaller than one MCU on such an axis is refused (`Error::Unsupported`).
 
 Turning drops anything after the end of the image, such as the HDR gain
 map or video some phones append, since it would no longer match. Keep the
@@ -80,7 +80,7 @@ would show the image the way it lay before.
 Decoders return pixels as stored. To turn decoded pixels instead:
 
 ```rust
-if let (Some(info), Some(img)) = (smallpeg::jpeg_info(&jpeg), smallpeg::decode_jpeg(&jpeg)) {
+if let (Ok(info), Ok(img)) = (smallpeg::jpeg_info(&jpeg), smallpeg::decode_jpeg(&jpeg)) {
     let (pixels, w, h) = smallpeg::apply_orientation(
         &img.pixels, img.width, img.height, img.channels as usize, info.orientation,
     );
@@ -95,7 +95,7 @@ after the end of the image, such as the HDR gain map or video some phones
 append. An already optimized file can come out larger, so compare lengths.
 
 ```rust
-if let Some(opt) = smallpeg::optimize_jpeg(&input) {
+if let Ok(opt) = smallpeg::optimize_jpeg(&input) {
     if opt.len() < input.len() {
         // same pixels, fewer bytes
     }
@@ -121,7 +121,7 @@ CMYK and YCCK JPEGs (Adobe APP14) are decoded to their stored values and
 re-encoded without an RGB round trip:
 
 ```rust
-if let Some(img) = smallpeg::decode_cmyk(&cmyk_jpeg) {
+if let Ok(img) = smallpeg::decode_cmyk(&cmyk_jpeg) {
     let (w, h) = (img.width / 2, img.height / 2);
     let small = smallpeg::resize_cmyk(&img.pixels, img.width, img.height, w, h);
     let mut enc = smallpeg::Encoder::new(85);
@@ -135,13 +135,25 @@ if let Some(img) = smallpeg::decode_cmyk(&cmyk_jpeg) {
 ## Untrusted input
 
 The decoders and `optimize_jpeg` take bytes from anywhere and never panic:
-they return `None` for anything they cannot handle safely. Memory follows
+they return an `Error` for anything they cannot handle safely. Memory follows
 the frame size declared in the header, not the file size, so for input you
 do not control, check `jpeg_info` first or pass a `Limits` to the `_with`
 variants (`decode_jpeg_with`, `optimize_jpeg_with`, `upright_jpeg_with`, ...). `Limits` caps the
 frame's pixel count (100 megapixels by default) and the number of
 progressive scans. All of them, and the experimental `jpeg_to_jxl`, are fuzzed
 weekly in CI.
+
+`Error` says why a file was refused:
+
+| `Error` | The file |
+|---|---|
+| `NotJpeg` | does not start as a JPEG does |
+| `Damaged` | is cut short or contradicts itself |
+| `Unsupported` | is of a kind the function does not handle, such as arithmetic coding |
+| `TooLarge` | has more pixels or scans than the `Limits` allow |
+
+Damage can look like another reason, so treat it as a hint for the person
+with the file. More reasons may be added.
 
 ## JPEG XL (experimental)
 
@@ -153,11 +165,11 @@ the optimized JPEG. Unless turned off with
 decoder needs to write the original JPEG back byte for byte.
 
 ```toml
-smallpeg = { version = "0.20", features = ["jxl"] }
+smallpeg = { version = "0.21", features = ["jxl"] }
 ```
 
 ```rust
-if let Some(out) = smallpeg::jpeg_to_jxl(&jpeg) {
+if let Ok(out) = smallpeg::jpeg_to_jxl(&jpeg) {
     std::fs::write("photo.jxl", &out.data)?;
     if out.reconstruction {
         // the original JPEG can be had back from photo.jxl
@@ -165,7 +177,7 @@ if let Some(out) = smallpeg::jpeg_to_jxl(&jpeg) {
 }
 ```
 
-CMYK and RGB-coded JPEGs are not converted (`None`). The feature is
+CMYK and RGB-coded JPEGs are not converted (`Error::Unsupported`). The feature is
 outside the crate's compatibility promise: the functions and their output
 may change in any release. From JavaScript it is `smallpeg/jxl`
 ([npm-api.md](npm-api.md#experimental-jpeg-xl)).
@@ -182,5 +194,5 @@ output is byte-identical for any thread count. `optimize_jpeg` and
 the default number. It is not available on `wasm32-unknown-unknown`.
 
 ```toml
-smallpeg = { version = "0.20", features = ["parallel"] }
+smallpeg = { version = "0.21", features = ["parallel"] }
 ```

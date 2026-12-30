@@ -21,7 +21,6 @@ pub(crate) fn encode_document(
     chroma_lambda_scale: f32,
     freq_gamma: f32,
     progressive: bool,
-    lambda_gate: bool,
     deadzone: (f32, f32),
     aq_lite: (f32, f32, f32, f32),
     jfif: bool,
@@ -128,94 +127,37 @@ pub(crate) fn encode_document(
         })
         .collect();
 
-    let run_trellis = |comps: &mut Vec<Component>, mult: f32| {
-        for (ci, c) in comps.iter_mut().enumerate() {
-            let bits = &ac_bits[c.table_class];
-            let wt = &freq_wts[c.qt_id as usize];
-            let lam = lambda
-                * mult
-                * if c.table_class == 1 {
-                    chroma_lambda_scale
-                } else {
-                    1.0
-                };
-            let m = &mults[ci];
-            // Blocks are independent, so chunks of them on separate threads
-            // produce byte-identical output in any interleaving.
-            let chunk = c.blocks.len().div_ceil(threads).max(1);
-            let (raw, aqm) = (&c.raw, &aq_mults[ci]);
-            let chunks = c
-                .blocks
-                .chunks_mut(chunk)
-                .zip(raw.chunks(chunk))
-                .enumerate();
-            crate::parallel::for_each(chunks, |(t, (bch, rch))| {
-                let base = t * chunk;
-                for (i, (blk, rw)) in bch.iter_mut().zip(rch).enumerate() {
-                    let mut lb = if m.is_empty() { lam } else { lam * m[base + i] };
-                    if !aqm.is_empty() {
-                        lb *= aqm[base + i];
-                    }
-                    trellis_ac(rw, blk, bits, lb, wt);
+    for (ci, c) in comps.iter_mut().enumerate() {
+        let bits = &ac_bits[c.table_class];
+        let wt = &freq_wts[c.qt_id as usize];
+        let lam = lambda
+            * if c.table_class == 1 {
+                chroma_lambda_scale
+            } else {
+                1.0
+            };
+        let m = &mults[ci];
+        // Blocks are independent, so chunks of them on separate threads
+        // produce byte-identical output in any interleaving.
+        let chunk = c.blocks.len().div_ceil(threads).max(1);
+        let (raw, aqm) = (&c.raw, &aq_mults[ci]);
+        let chunks = c
+            .blocks
+            .chunks_mut(chunk)
+            .zip(raw.chunks(chunk))
+            .enumerate();
+        crate::parallel::for_each(chunks, |(t, (bch, rch))| {
+            let base = t * chunk;
+            for (i, (blk, rw)) in bch.iter_mut().zip(rch).enumerate() {
+                let mut lb = if m.is_empty() { lam } else { lam * m[base + i] };
+                if !aqm.is_empty() {
+                    lb *= aqm[base + i];
                 }
-            });
-        }
-    };
+                trellis_ac(rw, blk, bits, lb, wt);
+            }
+        });
+    }
 
-    // Per-image lambda escalation for gradient-like content. Under the
-    // fine-grained tables the default lambda is measurably too
-    // conservative on smooth gradients (a 2x lambda sits on a strictly
-    // better equal-PSNR curve there), while on noise and photos it only
-    // trades quality away. The two are separated by where the AC energy
-    // lives: gradients concentrate it in the first couple of zigzag
-    // positions, noise spreads it across the spectrum.
-    let (mut nz, mut e_low, mut e_all) = (0usize, 0f64, 0f64);
-    let mut nblocks = 0usize;
-    for c in &comps {
-        nblocks += c.blocks.len();
-        for (blk, raw) in c.blocks.iter().zip(&c.raw) {
-            nz += blk[1..].iter().filter(|&&v| v != 0).count();
-            for k in 1..64 {
-                let e = (raw[k] * raw[k]) as f64;
-                e_all += e;
-                if k <= 2 {
-                    e_low += e;
-                }
-            }
-        }
-    }
-    let gradient_like =
-        lambda_gate && nz as f64 / nblocks as f64 <= 6.0 && e_all > 0.0 && e_low / e_all >= 0.75;
-    run_trellis(&mut comps, 1.0);
-    if gradient_like {
-        // Try 2x; accept if the true pixel-domain AC error stays within
-        // ~0.3 dB (the equal-PSNR win on gradient content was validated
-        // curve-level with a lambda sweep). Keep a copy of the
-        // 1x coefficients so rejection is a memcpy, not a third trellis.
-        let dist = |comps: &Vec<Component>| -> f64 {
-            let mut d = 0f64;
-            for c in comps.iter() {
-                let qt = &qts[c.qt_id as usize];
-                for (blk, raw) in c.blocks.iter().zip(&c.raw) {
-                    for k in 1..64 {
-                        let e = (raw[k] - blk[k] as f32) as f64 * qt[ZIGZAG[k]] as f64;
-                        d += e * e;
-                    }
-                }
-            }
-            d
-        };
-        let d_base = dist(&comps);
-        let saved: Vec<Vec<[i16; 64]>> = comps.iter().map(|c| c.blocks.clone()).collect();
-        run_trellis(&mut comps, 2.0);
-        let d2 = dist(&comps);
-        // 0.3 dB allowance: 10^(0.03) ~= 1.0715.
-        if d2 > d_base.max(f64::MIN_POSITIVE) * 1.0715 {
-            for (c, blocks) in comps.iter_mut().zip(saved) {
-                c.blocks = blocks;
-            }
-        }
-    }
     // DC trellis: the DC coefficients form per-component DPCM chains, so
     // the rate of block i depends on block i-1's choice — a Viterbi pass
     // over candidates {round-1, round, round+1} per block. Rate uses the
@@ -313,7 +255,7 @@ pub(crate) fn encode_document(
     }
     // Optional APP1 (EXIF) / APP2 (ICC) segments, pre-rendered.
     head.extend_from_slice(app_markers);
-    // DQT, each table once: chroma often has the same as luma.
+    // DQT, each table once: chroma can have the same as luma.
     let first = |id: usize| qts.iter().position(|q| *q == qts[id]).unwrap_or(id);
     for (id, qt) in qts.iter().enumerate() {
         if first(id) != id {

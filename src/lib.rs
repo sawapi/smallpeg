@@ -197,9 +197,7 @@ pub struct Encoder {
     quality: u8,
     sampling: Sampling,
     quant: QuantPreset,
-    /// None = default lambda with the per-image gradient gate enabled;
-    /// Some = fixed lambda, gate disabled (predictable for tuning).
-    lambda: Option<f32>,
+    lambda: f32,
     deadzone: (f32, f32),
     /// AQ-lite (ringing control): (flat pixel-variance threshold, strong
     /// threshold, lambda gain < 1 applied to at-risk blocks, lambda boost
@@ -248,16 +246,22 @@ const DEADZONE_CAP: f32 = 2.0;
 
 /// The coarsest DC step up to `step` with which flat white (DC 1016) decodes
 /// as 255, not 254 or less: paper keeps its color. All blocks share the
-/// step, so white around text stays the same white. At qualities up
-/// to 47 (`Photo`) or 67 (`AnnexK`) this can make the DC step finer.
-fn exact_white(step: u16) -> u16 {
-    let exact = |s: i32| {
-        let white = (1016 + s / 2) / s * s;
-        // A sample is the DC over 8, rounded, then clamped to 255. White
-        // may not lie about halfway between two levels, where the DC
-        // trellis is free to pick the lower one.
-        white > 1012 && (white - 1016).abs() * 5 <= s * 2
+/// step, so white around text stays the same white. At qualities up to 47
+/// (`Photo`) or 67 (`AnnexK`) this can make the DC step finer, with
+/// `both_ends` up to 52 or 70.
+///
+/// With `both_ends`, flat 0 (DC -1024) decodes as 0 too. CMYK needs that, as
+/// its paper can be at either end. Elsewhere 0 may come out as 1: nobody
+/// sees that, and the steps that suit both are fewer.
+pub(crate) fn exact_white(step: u16, both_ends: bool) -> u16 {
+    // Whether `dc` lies close enough to a level that decodes right. About
+    // halfway between two, the DC trellis is free to pick the wrong one.
+    let near = |dc: i32, least: i32, s: i32| {
+        let level = (dc + s / 2) / s * s;
+        level >= least && (level - dc).abs() * 5 <= s * 2
     };
+    // A sample is the DC over 8, rounded, then clamped to 0..=255.
+    let exact = |s: i32| near(1016, 1013, s) && (!both_ends || near(1024, 1021, s));
     (1..=step).rev().find(|&s| exact(s as i32)).unwrap_or(1)
 }
 
@@ -377,7 +381,7 @@ impl Encoder {
             quality: quality.clamp(1, 100),
             sampling: Sampling::S420,
             quant: QuantPreset::Photo,
-            lambda: None,
+            lambda: DEFAULT_LAMBDA,
             deadzone: (DEADZONE_ALPHA, DEADZONE_CAP),
             aq_lite: (AQ_FLAT_VAR, AQ_STRONG_VAR, AQ_GAIN, AQ_BOOST),
             table_tweak: (1.0, 0.0),
@@ -421,7 +425,7 @@ impl Encoder {
                 t
             }
         };
-        tables[0][0] = exact_white(tables[0][0]);
+        tables[0][0] = exact_white(tables[0][0], false);
         tables
     }
 
@@ -518,12 +522,10 @@ impl Encoder {
     }
 
     /// Override the trellis rate-distortion lambda. Exposed for tuning;
-    /// the default is right for almost everyone. An explicit lambda also
-    /// disables the per-image gradient escalation, so measurements see
-    /// exactly the value they set.
+    /// the default is right for almost everyone.
     #[doc(hidden)]
     pub fn trellis_lambda(mut self, lambda: f32) -> Self {
-        self.lambda = Some(lambda.max(0.0));
+        self.lambda = lambda.max(0.0);
         self
     }
 
@@ -594,8 +596,7 @@ impl Encoder {
     /// range beyond 255, and at step 1 its coefficients can then exceed
     /// what baseline JPEG can code (AC size 10, |c| <= 1023). With every
     /// step at 2 or more, even the widest overshot block (range 255 plus
-    /// twice the cap) stays well inside. The ringing it removes is
-    /// negligible at those qualities anyway.
+    /// twice the cap) stays well inside.
     fn make_dering(&self, qt: &[u16; 64]) -> Option<dering::Dering> {
         if qt.iter().any(|&q| q < 2) {
             return None;
@@ -845,11 +846,10 @@ impl Encoder {
             width as u16,
             height as u16,
             &self.app_markers(),
-            self.lambda.unwrap_or(DEFAULT_LAMBDA),
+            self.lambda,
             chroma_scale,
             freq_gamma,
             self.progressive,
-            self.lambda.is_none(),
             self.deadzone,
             self.aq_lite,
             true,
@@ -909,11 +909,10 @@ impl Encoder {
             width as u16,
             height as u16,
             &self.app_markers(),
-            self.lambda.unwrap_or(DEFAULT_LAMBDA),
+            self.lambda,
             self.chroma_scale(),
             0.0,
             self.progressive,
-            self.lambda.is_none(),
             self.deadzone,
             self.aq_lite,
             true,
@@ -1066,6 +1065,13 @@ mod tests {
                 }
                 let j = e.encode_cmyk(&cmyk, pw, ph, Some(AdobeTransform::Cmyk));
                 check(&decode_cmyk(&j).unwrap().pixels, 4, &what);
+                // YCCK codes this paper as Y = 0; then paper stored as 0.
+                let j = e.encode_cmyk(&cmyk, pw, ph, Some(AdobeTransform::Ycck));
+                check(&decode_cmyk(&j).unwrap().pixels, 4, &what);
+                let ink: Vec<u8> = cmyk.iter().map(|v| 255 - v).collect();
+                let j = e.encode_cmyk(&ink, pw, ph, None);
+                let back = decode_cmyk(&j).unwrap().pixels;
+                check(&back.iter().map(|v| 255 - v).collect::<Vec<_>>(), 4, &what);
             }
         }
     }

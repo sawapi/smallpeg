@@ -115,11 +115,12 @@ mod tests {
             j[at..at + v.len()].copy_from_slice(v);
             j
         };
-        // Lossless and arithmetic coding, 12-bit samples, and a height that
+        // Lossless and arithmetic coding, JPEG-LS, 12-bit samples, and a height that
         // comes after the first scan. Removing metadata needs none of that.
         for j in [
             edit(sof + 1, &[0xC3]),
             edit(sof + 1, &[0xC9]),
+            edit(sof + 1, &[0xF7]),
             edit(sof + 4, &[12]),
             edit(sof + 5, &[0, 0]),
         ] {

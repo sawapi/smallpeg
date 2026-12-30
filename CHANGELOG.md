@@ -5,19 +5,34 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+## 0.21.0
+
+Smaller files at equal quality, and errors that say why. Rust code that reads
+JPEGs needs small changes; the npm functions work as before.
+
 - `Encoder` makes smaller files at equal quality with its default tables:
   on images not used to choose them, 1.5% (DSSIM) to 8% (SSIMULACRA2) for
   photographs at 4:2:0, with butteraugli unchanged, and 5 to 8% for
-  rendered documents. Smooth gradients show less banding and come out up
-  to about a quarter larger, a few hundred bytes. A quality number keeps
-  about the same meaning: up to 90, photographs come out within a few
-  percent of the size before and documents a little better; above that,
-  files are 3 to 20% larger, and better. The `Photo` tables for luma and
-  chroma now differ, for RGB, grayscale and CMYK. `AnnexK` output has not
-  changed, apart from the next point.
-- White paper stays white: at many qualities up to 50, and with `AnnexK`
-  up to 67, areas of pure white decoded as 254 or a little less. Files at
-  those qualities change by up to about 2% in size.
+  rendered documents. The `Photo` tables for luma and chroma now differ,
+  for RGB, grayscale and CMYK.
+- With the same quality number, part of that gain goes into better quality
+  instead of size. At the default 80, four full-size photographs came out
+  from 1% smaller to 2% larger and scored higher with SSIMULACRA2; copies
+  scaled down to 1200 pixels came out 4 to 10% larger. Above 90, files are 3 to 20% larger, and
+  better. Smooth gradients show less banding and come out up to about 30%
+  larger, more than that above 90; such files are small to begin with.
+  If size matters more to you, lower the number a
+  little.
+- `Encoder` no longer computes images that look like smooth gradients a
+  second time, which seldom changed the file of a photograph. Where it
+  did, the file is now larger and better at the same quality number. With
+  `AnnexK`, smooth gradients are 1 to 2% larger at equal quality.
+- White paper stays white: at many qualities up to about 50, areas of pure
+  white decoded as 254 or a little less, and paper in CMYK files likewise.
+  At those qualities, and with `AnnexK` at some up to 70, files change by
+  up to about 2% in size. CMYK files can be up to about 7% larger, and
+  more if they are very smooth. At some of these qualities pure black now decodes as 1 instead
+  of 0 in gray and RGB files.
 - `Photo` is now the better preset for documents and scans too; the
   documentation recommended `AnnexK` for them.
 - **Breaking (Rust):** functions that read a JPEG say why they refuse one.
@@ -25,8 +40,8 @@ entries before it record development that preceded publication.
   `NotJpeg`, `Damaged`, `Unsupported` or `TooLarge`: `decode_jpeg`,
   `decode_cmyk`, `optimize_jpeg`, `optimize_jpeg_baseline`, `upright_jpeg`
   and `jpeg_to_jxl`, their `_with` variants, `strip_metadata` and
-  `jpeg_info`. Which files are refused has not changed. For the old
-  behavior, add `.ok()`. In the npm package, the functions still
+  `jpeg_info`. Which files are refused has not changed, apart from
+  the kind below and, by `jpeg_info`, JPEG-LS. For the old behavior, add `.ok()`. In the npm package, the functions still
   return `undefined`.
 - npm: `whyNot(jpeg, "decode")` tells why a function returned `undefined`:
   `"not-jpeg"`, `"damaged"`, `"unsupported"` or `"too-large"`.
@@ -43,7 +58,7 @@ entries before it record development that preceded publication.
 - The same image and settings give the same file on every system. In about
   1 in 15,000 generated images, `Encoder` wrote other bytes on macOS than on
   npm, because the system's logarithm and power functions round
-  differently. What it writes on macOS is unchanged. `jpeg_to_jxl` had the
+  differently. `jpeg_to_jxl` had the
   same difference; in about 1 in 3,500 it now writes another file than
   0.20.0 did, up to 73 bytes smaller or 27 larger.
 - npm: bundling `smallpeg/worker` with webpack no longer warns about a

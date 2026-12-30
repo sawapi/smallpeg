@@ -29,7 +29,6 @@ fuzz_target!(|data: &[u8]| {
     let optimized = smallpeg::optimize_jpeg_with(data, &limits);
     let baseline = smallpeg::optimize_jpeg_baseline_with(data, &limits);
     assert_eq!(optimized.as_ref().err(), baseline.as_ref().err());
-    // (A file without quantization tables can be re-coded, not decoded.)
     for out in [stripped, optimized, baseline].into_iter().flatten() {
         assert!(pixels(&out, &limits).ok() == before, "pixels changed");
         assert!(smallpeg::jpeg_icc_profile(&out) == icc, "profile changed");

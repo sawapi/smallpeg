@@ -90,14 +90,16 @@ pub fn optimize_jpeg_baseline_with(data: &[u8], limits: &Limits) -> Result<Vec<u
 ///
 /// Memory is decided by the frame header, not the file size: a file of a few hundred
 /// bytes can declare a frame of hundreds of millions of pixels, and
-/// decoding it to pixels costs little more than the output: 3 bytes per pixel for color and 4 for CMYK, 0.3 GB and
-/// 0.4 GB for a 100-megapixel frame. (On top come the few rows being
+/// decoding it to pixels costs little more than the output: 3 bytes per
+/// pixel for color and 4 for CMYK, 0.3 GB and 0.4 GB for a 100-megapixel
+/// frame. (On top come the few rows being
 /// worked on, and up to about 28 KB per scan, which counts only with
 /// `max_scans` raised far.) Re-coding ([`optimize_jpeg_with`],
 /// [`upright_jpeg_with`](crate::upright_jpeg_with)) also depends on the
 /// content and can take more: about 22 bytes per pixel for color and 29
 /// for CMYK, result included, measured on noise at quality 100 without
-/// chroma subsampling. The defaults bound the pixel count; callers that
+/// chroma subsampling, and up to the size of the result more with the
+/// `parallel` feature. The defaults bound the pixel count; callers that
 /// know their budget should set `max_pixels` to it (and can check
 /// [`jpeg_info`] first).
 ///
@@ -194,8 +196,8 @@ pub fn jpeg_info(data: &[u8]) -> Result<JpegInfo, Error> {
             }
             // SOI, EOI, or a scan before any frame.
             0xD8..=0xDA => return Err(Error::Damaged),
-            // Another frame type.
-            0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => {
+            // Another frame type, 0xF7 that of JPEG-LS.
+            0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF | 0xF7 => {
                 return Err(Error::Unsupported);
             }
             _ => {}
@@ -332,8 +334,8 @@ pub(crate) struct Parsed {
     pub(crate) mcu_w: usize,
     pub(crate) mcu_h: usize,
     /// Quantization tables by destination, in zigzag order as stored
-    /// (`None` where no DQT defined one). Only the pixel decoder reads
-    /// these; re-encoding copies the DQT bytes verbatim.
+    /// (`None` where no DQT defined one). Re-encoding copies
+    /// the DQT bytes verbatim.
     pub(crate) qts: [Option<[u16; 64]>; 4],
     /// Transform byte of the last Adobe APP14 segment before the first
     /// scan, if there is one. Mainstream decoders settle how the
@@ -922,6 +924,8 @@ fn parse<'a>(
             // Arithmetic coding, hierarchical mode, other SOFs, DNL: out of
             // scope — refuse rather than risk a lossy round trip.
             0xC3 | 0xC5..=0xCF | 0xDC | 0xDE | 0xDF => return Err(Error::Unsupported),
+            // Extensions, such as JPEG-LS.
+            0xF0..=0xF8 => return Err(Error::Unsupported),
             // Reserved: no JPEG has these.
             _ => return Err(Error::Damaged),
         }
