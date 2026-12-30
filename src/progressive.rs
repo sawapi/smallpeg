@@ -3,8 +3,8 @@
 use crate::component::Component;
 use crate::huffman::{BitWriter, HuffTable, build_huff_table, emit_dht};
 use crate::symbols::{
-    SparseAc, ac_band_stats_multi, ac_refine_stats, for_each_ac_band_symbol_sparse,
-    for_each_ac_refine_symbol_sparse, for_each_dc_symbol, sparse_ac_par,
+    ScanStats, SparseAc, ac_refine_stats, for_each_ac_band_symbol_sparse,
+    for_each_ac_refine_symbol_sparse, for_each_dc_symbol, sparse_ac_par, split_stats,
 };
 
 /// Each Huffman-coded scan carries the symbol statistics the scan search
@@ -99,34 +99,33 @@ pub(crate) fn encode_progressive_scans(
 
     // All the costs below are independent, so they run as parallel tasks
     // (luma first, as it is the largest). One walk over a component's
-    // coefficients can price several bands, so bands are priced in groups:
-    // a few with workers to share them, and all in one walk without.
+    // coefficients can price every point transform; with workers to share
+    // them the first is on its own, as it has the most symbols.
+    let groups: &[(usize, usize)] = if threads > 1 {
+        &[(0, 1), (1, 3)]
+    } else {
+        &[(0, 3)]
+    };
     const SPLITS: [usize; 3] = [2, 5, 8];
-    let band_groups = if threads > 1 { 3 } else { 1 };
-    let mut bands = vec![(1usize, 63usize)];
-    for sp in SPLITS {
-        bands.extend([(1, sp), (sp + 1, 63)]);
-    }
-    let groups: Vec<&[(usize, usize)]> = bands.chunks(bands.len().div_ceil(band_groups)).collect();
-    enum Task<'a> {
-        Bands(usize, &'a [(usize, usize)]),
+    enum Task {
+        Bands(usize, (usize, usize)),
         Refine(usize, u8),
         Dc(u8),
     }
     #[allow(clippy::large_enum_variant)] // a few dozen short-lived values
     enum Cost {
-        Bands(Vec<[([u32; 256], u64); 3]>),
+        Bands(Vec<Vec<ScanStats>>),
         Refine((u64, [u32; 256])),
         Dc((u64, Vec<[u32; 256]>)),
     }
     let mut tasks = Vec::new();
     for ci in 0..comps.len() {
-        tasks.extend(groups.iter().map(|g| Task::Bands(ci, g)));
+        tasks.extend(groups.iter().map(|&als| Task::Bands(ci, als)));
         tasks.extend([Task::Refine(ci, 0), Task::Refine(ci, 1)]);
     }
     tasks.extend([Task::Dc(0), Task::Dc(1)]);
     let mut costs = crate::parallel::map(threads, &tasks, |task| match *task {
-        Task::Bands(ci, bands) => Cost::Bands(ac_band_stats_multi(&sparse[ci], bands)),
+        Task::Bands(ci, (lo, hi)) => Cost::Bands(split_stats(&sparse[ci], SPLITS, lo..hi)),
         Task::Refine(ci, al) => Cost::Refine(ac_refine_cost(ci, al)),
         Task::Dc(al) => Cost::Dc(dc_cost(al)),
     })
@@ -134,8 +133,8 @@ pub(crate) fn encode_progressive_scans(
     let mut band_stats = Vec::with_capacity(comps.len());
     let mut refine_costs = Vec::with_capacity(comps.len());
     for _ in 0..comps.len() {
-        let mut stats = Vec::with_capacity(bands.len());
-        for _ in 0..groups.len() {
+        let mut stats = Vec::with_capacity(3);
+        for _ in groups {
             match costs.next() {
                 Some(Cost::Bands(s)) => stats.extend(s),
                 _ => unreachable!("tasks are listed per component"),
@@ -181,66 +180,38 @@ pub(crate) fn encode_progressive_scans(
         // sp+1..=63). Where the split lands matters a lot: smooth content
         // wants a tiny dense low band (1..=2) so the high band is almost
         // all EOB runs.
-        let mut best = (u64::MAX, None::<usize>, 0u8);
-        // One walk per band covers all three point transforms. Stats come
-        // in the order of `bands`: (1, 63), then (1, sp) and (sp + 1, 63)
-        // for each split.
-        let mut stats = std::mem::take(&mut band_stats[ci]).into_iter();
-        let full_s = stats.next().unwrap();
-        let split_s: Vec<_> = SPLITS
-            .iter()
-            .map(|&sp| (sp, stats.next().unwrap(), stats.next().unwrap()))
-            .collect();
+        let mut best = (u64::MAX, 0..0, 0u8);
+        // By point transform; each has the whole band, then the low and the
+        // high one for each split.
+        let stats = &band_stats[ci];
         for al in 0u8..=2 {
             let tail: u64 = (0..al).map(|l| refine[l as usize]).sum();
-            let (f, pl) = &full_s[al as usize];
-            let full = table_bits(f, *pl) + tail;
-            if full < best.0 {
-                best = (full, None, al);
-            }
-            for (sp, lo_s, hi_s) in &split_s {
-                let (lf, lp) = &lo_s[al as usize];
-                let (hf, hp) = &hi_s[al as usize];
-                let split = table_bits(lf, *lp) + table_bits(hf, *hp) + tail;
-                if split < best.0 {
-                    best = (split, Some(*sp), al);
+            let candidates = (0..SPLITS.len()).map(|i| 1 + 2 * i..3 + 2 * i);
+            for bands in std::iter::once(0..1).chain(candidates) {
+                let scans = &stats[al as usize][bands.clone()];
+                let cost = scans.iter().map(|(f, pl)| table_bits(f, *pl)).sum::<u64>() + tail;
+                if cost < best.0 {
+                    best = (cost, bands, al);
                 }
             }
         }
-        let (_, split, al) = best;
+        let (_, bands, al) = best;
         chain_al[ci] = al;
-        match split {
-            Some(sp) => {
-                let (_, lo_s, hi_s) = split_s.iter().find(|s| s.0 == sp).unwrap();
-                let (lf, lp) = &lo_s[al as usize];
-                let (hf, hp) = &hi_s[al as usize];
-                scan_bits.extend([table_bits(lf, *lp), table_bits(hf, *hp)]);
-                scans.push(AcFirst {
-                    ci,
-                    ss: 1,
-                    se: sp,
-                    al,
-                    freq: lo_s[al as usize].0,
-                });
-                scans.push(AcFirst {
-                    ci,
-                    ss: sp + 1,
-                    se: 63,
-                    al,
-                    freq: hi_s[al as usize].0,
-                });
-            }
-            None => {
-                let (f, pl) = &full_s[al as usize];
-                scan_bits.push(table_bits(f, *pl));
-                scans.push(AcFirst {
-                    ci,
-                    ss: 1,
-                    se: 63,
-                    al,
-                    freq: *f,
-                });
-            }
+        for b in bands {
+            let (freq, pl) = stats[al as usize][b];
+            let (ss, se) = match b {
+                0 => (1, 63),
+                _ if b % 2 == 1 => (1, SPLITS[b / 2]),
+                _ => (SPLITS[b / 2 - 1] + 1, 63),
+            };
+            scan_bits.push(table_bits(&freq, pl));
+            scans.push(AcFirst {
+                ci,
+                ss,
+                se,
+                al,
+                freq,
+            });
         }
     }
     // Refinement rounds, coarse planes first; DC refinement rides along.

@@ -2,6 +2,7 @@
 //! and the statistics the progressive scan search is built on.
 
 use crate::component::Component;
+use std::ops::Range;
 
 /// Bit category of a coefficient value (0..=11 for baseline).
 #[inline]
@@ -688,44 +689,69 @@ pub(crate) fn ac_refine_stats(s: &SparseAc, ss: usize, se: usize, al: u8) -> ([u
     (freq, payload)
 }
 
-/// Cost statistics of one band for al = 0, 1, 2 in a single sparse pass:
-/// returns per-al (symbol freq table, amplitude-bit payload). Exactly the
-/// same counts as three separate `for_each_ac_band_symbol_sparse` passes.
-#[cfg(test)]
-fn ac_band_stats_all_al(s: &SparseAc, ss: usize, se: usize) -> [([u32; 256], u64); 3] {
-    ac_band_stats_multi(s, &[(ss, se)]).pop().unwrap()
-}
+/// Symbol frequencies and payload bit count of one scan.
+pub(crate) type ScanStats = ([u32; 256], u64);
 
-/// `ac_band_stats_all_al` for several bands in one walk over the blocks.
-pub(crate) fn ac_band_stats_multi(
+/// For each point transform of `als` (up to 2), the `ScanStats` of the whole
+/// band (1..=63), then of (1..=sp) and (sp + 1..=63) for each `sp` of
+/// `splits` (ascending). Exactly what counting every call of
+/// `for_each_ac_band_symbol_sparse` gives.
+///
+/// All of these bands code almost the same symbols: only the first one after
+/// a split has another run, and the ends of block differ. So the symbols are
+/// counted once, by the part between splits they are in, and corrected.
+pub(crate) fn split_stats<const N: usize>(
     s: &SparseAc,
-    bands: &[(usize, usize)],
-) -> Vec<[([u32; 256], u64); 3]> {
-    struct St {
-        freq: [u32; 256],
+    splits: [usize; N],
+    als: Range<usize>,
+) -> Vec<Vec<ScanStats>> {
+    debug_assert!(splits.is_sorted() && splits.iter().all(|sp| (1..63).contains(sp)));
+    /// What a band has besides the symbols of its parts. The frequencies
+    /// wrap below zero; the sum with the parts does not.
+    struct Band {
+        fix: [u32; 256],
         payload: u64,
         eobrun: u32,
     }
-    #[inline]
-    fn flush(st: &mut St) {
-        if st.eobrun > 0 {
-            let r = 31 - st.eobrun.leading_zeros();
-            st.freq[(r << 4) as usize] += 1;
-            st.payload += r as u64;
-            st.eobrun = 0;
+    impl Band {
+        #[inline]
+        fn flush(&mut self) {
+            if self.eobrun > 0 {
+                let r = 31 - self.eobrun.leading_zeros();
+                let n = &mut self.fix[(r << 4) as usize];
+                *n = n.wrapping_add(1);
+                self.payload += r as u64;
+                self.eobrun = 0;
+            }
+        }
+        /// The end of a block with `m` set in the band, which ends at `se`.
+        #[inline]
+        fn end(&mut self, m: u64, se: usize) {
+            if m != 0 {
+                self.flush();
+            }
+            if (m >> se) & 1 == 0 {
+                self.eobrun += 1;
+                if self.eobrun == 32767 {
+                    self.flush();
+                }
+            }
         }
     }
-    let nb = bands.len();
-    let mut st: Vec<[St; 3]> = (0..nb)
-        .map(|_| {
-            std::array::from_fn(|_| St {
-                freq: [0; 256],
-                payload: 0,
-                eobrun: 0,
-            })
+    // The part each position is in: how many splits come before it.
+    let part: [u8; 64] = std::array::from_fn(|k| splits.iter().filter(|&&sp| k > sp).count() as u8);
+    let mut counts: Vec<_> = als
+        .map(|al| {
+            let bands: Vec<Band> = (0..1 + 2 * N)
+                .map(|_| Band {
+                    fix: [0; 256],
+                    payload: 0,
+                    eobrun: 0,
+                })
+                .collect();
+            (al, vec![[0u32; 256]; N + 1], bands)
         })
         .collect();
-    let band_masks: Vec<u64> = bands.iter().map(|&(ss, se)| band_mask(ss, se)).collect();
     // Bit category of each nonzero coefficient of the current block; only
     // read at positions the block sets, so stale entries do no harm.
     let mut cat = [0u8; 64];
@@ -743,40 +769,61 @@ pub(crate) fn ac_band_stats_multi(
             sig[1] |= ((c > 1) as u64) << k;
             sig[2] |= ((c > 2) as u64) << k;
         }
-        for ((&(ss, se), &bm), stb) in bands.iter().zip(&band_masks).zip(st.iter_mut()) {
-            for (al, stx) in stb.iter_mut().enumerate() {
-                let m0 = sig[al] & bm;
-                if m0 != 0 {
-                    flush(stx);
-                    let mut m = m0;
-                    let mut next = ss; // first position of the current run
-                    while m != 0 {
-                        let k = m.trailing_zeros() as usize;
-                        m &= m - 1;
-                        let run = k - next;
-                        stx.freq[0xF0] += (run / 16) as u32; // ZRLs
-                        let sz = cat[k] - al as u8;
-                        stx.freq[((run % 16) << 4) | sz as usize] += 1;
-                        stx.payload += sz as u64;
-                        next = k + 1;
-                    }
-                    if next > se {
-                        continue; // ends at se: no EOB
-                    }
+        for (al, parts, bands) in &mut counts {
+            let (al, all) = (*al, sig[*al]);
+            bands[0].end(all, 63);
+            for (&sp, [low, band]) in splits.iter().zip(bands[1..].as_chunks_mut::<2>().0) {
+                let lo = all & below(sp + 1);
+                let hi = all & !lo;
+                low.end(lo, sp);
+                band.end(hi, 63);
+                if hi != 0 {
+                    // Counted below with the run from the last one before
+                    // the split (or from 1); here it starts at the split.
+                    let k = hi.trailing_zeros() as usize;
+                    let before = 63 - (lo | 1).leading_zeros() as usize;
+                    let (was, is) = (k - 1 - before, k - 1 - sp);
+                    let sz = (cat[k] - al as u8) as usize;
+                    let mut add =
+                        |sym: usize, n: u32| band.fix[sym] = band.fix[sym].wrapping_add(n);
+                    add(0xF0, ((is / 16) as u32).wrapping_sub((was / 16) as u32));
+                    add(((was % 16) << 4) | sz, 1u32.wrapping_neg());
+                    add(((is % 16) << 4) | sz, 1);
                 }
-                stx.eobrun += 1;
-                if stx.eobrun == 32767 {
-                    flush(stx);
-                }
+            }
+            let mut m = all;
+            let mut next = 1; // first position of the current run
+            while m != 0 {
+                let k = m.trailing_zeros() as usize;
+                m &= m - 1;
+                let run = k - next;
+                let freq = &mut parts[part[k] as usize];
+                freq[0xF0] += (run / 16) as u32; // ZRLs
+                freq[((run % 16) << 4) | (cat[k] - al as u8) as usize] += 1;
+                next = k + 1;
             }
         }
     }
-    st.into_iter()
-        .map(|mut sts| {
-            for stx in sts.iter_mut() {
-                flush(stx);
-            }
-            sts.map(|x| (x.freq, x.payload))
+    counts
+        .into_iter()
+        .map(|(_, parts, bands)| {
+            let whole = |(b, mut band): (usize, Band)| {
+                band.flush();
+                let of_band = match b {
+                    0 => &parts[..],
+                    _ if b % 2 == 1 => &parts[..b / 2 + 1],
+                    _ => &parts[b / 2..],
+                };
+                let (mut freq, mut payload) = (band.fix, band.payload);
+                for part in of_band {
+                    for (sym, (f, &n)) in freq.iter_mut().zip(part).enumerate() {
+                        *f = f.wrapping_add(n);
+                        payload += (sym & 15) as u64 * n as u64;
+                    }
+                }
+                (freq, payload)
+            };
+            bands.into_iter().enumerate().map(whole).collect()
         })
         .collect()
 }
@@ -887,19 +934,27 @@ mod tests {
                 );
             }
         }
-        // fused stats must equal three separate passes
-        for &(ss, se) in &[(1usize, 63usize), (1, 8), (9, 63)] {
-            let all = ac_band_stats_all_al(&s, ss, se);
-            for al in 0u8..=2 {
-                let mut freq = [0u32; 256];
-                let mut payload = 0u64;
-                for_each_ac_band_symbol_sparse(&s, ss, se, al, |sym, n, _| {
-                    freq[sym as usize] += 1;
-                    payload += n as u64;
-                });
-                assert_eq!(all[al as usize].0, freq, "fused freq al={al}");
-                assert_eq!(all[al as usize].1, payload, "fused payload al={al}");
+        // Bands counted together must equal a pass for each.
+        fn check<const N: usize>(s: &SparseAc, splits: [usize; N]) {
+            let mut bands = vec![(1, 63)];
+            bands.extend(splits.iter().flat_map(|&sp| [(1, sp), (sp + 1, 63)]));
+            let mut stats = split_stats(s, splits, 0..3);
+            assert_eq!(split_stats(s, splits, 1..3), stats[1..]);
+            for (al, stats) in stats.drain(..).enumerate() {
+                assert_eq!(stats.len(), bands.len());
+                for (&(ss, se), stats) in bands.iter().zip(stats) {
+                    let mut freq = [0u32; 256];
+                    let mut payload = 0u64;
+                    for_each_ac_band_symbol_sparse(s, ss, se, al as u8, |sym, n, _| {
+                        freq[sym as usize] += 1;
+                        payload += n as u64;
+                    });
+                    assert_eq!(stats, (freq, payload), "{splits:?} ss={ss} se={se} al={al}");
+                }
             }
         }
+        check(&s, []);
+        check(&s, [2, 5, 8]);
+        check(&s, [1, 17, 40, 62]);
     }
 }
