@@ -114,6 +114,10 @@ await jxlWeb.init("https://example.com/smallpeg_jxl_wasm_bg.wasm");
 await jxlWeb.default(new Uint8Array(0));
 jxlWeb.initSync(new Uint8Array(0));
 jxlWeb.toJxl(jpeg);
+const jxlWhy: Reason | undefined = jxlWeb.whyNot(jpeg, "toJxl"); // the main entry points' type
+// @ts-expect-error only toJxl can be asked about here
+jxlWeb.whyNot(jpeg, "decode");
+void jxlWhy;
 void sureJxl;
 
 // The worker API: same arguments, promised results.

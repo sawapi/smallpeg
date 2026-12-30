@@ -55,14 +55,14 @@ export default init;
 
 const api = makeJxlApi(glue, loader.ensureReady);
 
-export type { Bytes, JxlOptions, JxlOutput } from "./jxl-core.mjs";
+export type { Bytes, JxlOptions, JxlOutput, Reason } from "./jxl-core.mjs";
 
 /**
  * Recompress a JPEG as JPEG XL without changing its coefficients: the
  * image is the same, and a photo's file about 10% smaller. Color and
  * grayscale JPEGs; `undefined` for CMYK and RGB-coded files, frames over
- * 100 megapixels, files over 512 MB, and input this cannot read. The
- * color profile, Exif and XMP carry over.
+ * 100 megapixels, files over 512 MB, and input this cannot read
+ * ({@link whyNot} says which). The color profile, Exif and XMP carry over.
  *
  * `reconstruction` in the result says whether a JPEG XL decoder can write
  * the original JPEG file back from it byte for byte.
@@ -72,3 +72,19 @@ export type { Bytes, JxlOptions, JxlOutput } from "./jxl-core.mjs";
  * @throws {TypeError} for arguments of the wrong kind.
  */
 export const toJxl: JxlApi["toJxl"] = api.toJxl;
+
+/**
+ * Why `toJxl` returned `undefined` for a file, or `undefined` for one it
+ * takes. It tries the conversion again to find out, so ask only after a
+ * file was refused.
+ *
+ * ```js
+ * const out = toJxl(jpeg);
+ * if (!out) console.log(whyNot(jpeg, "toJxl"));
+ * ```
+ *
+ * Experimental like the function.
+ *
+ * @throws {TypeError} for arguments of the wrong kind.
+ */
+export const whyNot: JxlApi["whyNot"] = api.whyNot;

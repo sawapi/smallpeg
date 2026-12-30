@@ -5,6 +5,11 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+- npm: `whyNot(jpeg, "toJxl")` from `smallpeg/jxl` and its worker says why
+  `toJxl` returned `undefined`: `"not-jpeg"`, `"damaged"`, `"unsupported"`
+  or `"too-large"`.
+- The documentation lists the JPEGs that are not converted to JPEG XL.
+
 ## 0.21.0
 
 Smaller files at equal quality, and errors that say why. Rust code that reads

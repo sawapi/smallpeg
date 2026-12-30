@@ -74,7 +74,7 @@ type _Exhaustive = Assert<
 // The same for the functions of smallpeg/jxl, which a worker of their own
 // serves. Here, not beside them, so that worker's client loads no more
 // than this file.
-export const jxlNames = ["toJxl"] as const;
+export const jxlNames = ["toJxl", "whyNot"] as const;
 type _JxlExhaustive = Assert<
   [keyof JxlApi] extends [(typeof jxlNames)[number]]
     ? [(typeof jxlNames)[number]] extends [keyof JxlApi]
@@ -95,6 +95,7 @@ export const MAX_JXL_INPUT = 536_870_912; // 512 MiB
  * refused whatever it holds, so an empty array goes in its place instead
  * of a copy of it. The worker still answers, with `undefined` for the
  * empty file or the error for wrong options, as it would for the JPEG.
+ * (`whyNot` gets the JPEG itself: it would call an empty one no JPEG.)
  */
 export function jxlArgs(fn: string, args: unknown[]): unknown[] {
   const [jpeg, ...rest] = args;

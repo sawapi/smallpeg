@@ -317,6 +317,29 @@ function runJxl(lib, name) {
   huge.set(jpeg);
   assert.equal(lib.toJxl(huge), undefined, `${name}: over the size limit`);
   assert.throws(() => lib.toJxl(huge, { reconstruction: 1 }), { name: "TypeError" });
+  // Each reason, and none for a file it takes.
+  const edit = (at, ...bytes) => {
+    const j = jpeg.slice();
+    j.set(bytes, sofAt(j) + at);
+    return j;
+  };
+  for (const [file, why, what] of [
+    [jpeg, undefined, "fine"],
+    [odd, undefined, "image only"],
+    [new Uint8Array([1, 2, 3, 4]), "not-jpeg", "not a JPEG"],
+    [new Uint8Array(0), "not-jpeg", "empty"],
+    [jpeg.subarray(0, jpeg.length >> 1), "damaged", "cut short"],
+    [edit(1, 0xc9), "unsupported", "arithmetic coding"],
+    [edit(11, 0x41), "unsupported", "4:1:1"],
+    [edit(5, 0xff, 0xff, 0xff, 0xff), "too-large", "4 gigapixels"],
+    [huge, "too-large", "over 512 MB"],
+  ]) {
+    assert.equal(lib.whyNot(file, "toJxl"), why, `${name}: ${what}`);
+    assert.equal(lib.toJxl(file) === undefined, why !== undefined, `${name}: ${what}`);
+  }
+  assert.throws(() => lib.whyNot(jpeg, "decode"), { name: "TypeError", message: /^smallpeg: the function must be "toJxl", got "decode"$/ });
+  assert.throws(() => lib.whyNot(jpeg), { name: "TypeError" });
+  assert.throws(() => lib.whyNot("not bytes", "toJxl"), { name: "TypeError", message: /^smallpeg: the JPEG/ });
   assert.throws(() => lib.toJxl("not bytes"), { name: "TypeError", message: /^smallpeg: the JPEG/ });
   assert.throws(() => lib.toJxl(jpeg, { reconstruction: 1 }), { name: "TypeError", message: /^smallpeg: reconstruction/ });
   assert.throws(() => lib.toJxl(jpeg, []), { name: "TypeError", message: /^smallpeg: options/ });
@@ -331,7 +354,7 @@ const jxlWeb = await import("smallpeg/jxl/web");
 await jxlWeb.init(readFileSync(new URL("./jxl-web/smallpeg_jxl_wasm_bg.wasm", import.meta.url)));
 assert.deepEqual(runJxl(jxlWeb, "jxl web"), fromNode, "the two jxl builds give the same file");
 assert.deepEqual(Object.keys(jxlNode).sort(), Object.keys(jxlWeb).sort());
-assert.deepEqual(Object.keys(jxlNode).sort(), ["default", "init", "initSync", "toJxl"]);
+assert.deepEqual(Object.keys(jxlNode).sort(), ["default", "init", "initSync", "toJxl", "whyNot"]);
 // Its worker entry point's protocol, over a MessageChannel.
 const { testJxlWorker } = await import("./test-worker.mjs");
 await testJxlWorker(jxlWeb, web);
@@ -347,7 +370,7 @@ for (const entry of ["smallpeg/worker", "smallpeg/jxl/worker"]) {
   const small = web.encode({ data: new Uint8Array(40 * 30 * 3).map((_, i) => i * 3), width: 40, height: 30 });
   await testWorkerEntries([
     ["smallpeg/worker", "worker-main.mjs", Object.keys(web).filter((k) => !["default", "init", "initSync"].includes(k)), (w) => w.info(small), web.info(small)],
-    ["smallpeg/jxl/worker", "jxl-worker-main.mjs", ["toJxl"], (w) => w.toJxl(small), jxlWeb.toJxl(small)],
+    ["smallpeg/jxl/worker", "jxl-worker-main.mjs", ["toJxl", "whyNot"], (w) => w.toJxl(small), jxlWeb.toJxl(small)],
   ]);
 }
 // It stays out of the main entry points.
