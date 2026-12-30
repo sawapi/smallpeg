@@ -79,9 +79,9 @@ impl Code {
                 w.put(32, state as u64);
                 let bits: usize = out.iter().map(|x| x.1 as usize).sum();
                 w.out.reserve(bits / 8 + 8);
-                for &(bits, nb) in out.iter().rev() {
-                    w.put(nb, bits);
-                }
+                // A refill and the raw bits of a value (a coefficient or a
+                // difference of two, under 2^18) stay within 32 bits.
+                w.put_many(out.iter().rev().copied());
             }
         }
     }

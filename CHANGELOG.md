@@ -11,6 +11,8 @@ entries before it record development that preceded publication.
 - The `smallpeg` command writes a JPEG XL file when the output's name ends
   in `.jxl`. It used to put a JPEG under that name, as it did for `.png`,
   `.webp` and other image formats it does not write; those are refused now.
+- Converting to JPEG XL takes 6 to 10% less time in native builds and 3 to
+  6% less in WebAssembly, on the images measured. The files are the same.
 - The documentation lists the JPEGs that are not converted to JPEG XL.
 
 ## 0.21.0

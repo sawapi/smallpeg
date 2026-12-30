@@ -524,15 +524,18 @@ impl<'a> Frame<'a> {
         let mut perms = [[0usize; 64]; 3];
         for c in 0..3 {
             let ch = &self.ch[c];
-            let mut zeros = [0u64; 64];
+            // Counted in the order the blocks have them, which the compiler
+            // turns into vector code.
+            let mut by_zz = [0u32; 64];
             for y in 0..self.yblocks >> ch.vs {
                 for x in 0..self.xblocks >> ch.hs {
                     let blk = ch.blk(y * ch.bw + x);
-                    for (pos, z) in zeros.iter_mut().enumerate() {
-                        *z += (blk[to_zz[pos]] == 0) as u64;
+                    for (z, &v) in by_zz.iter_mut().zip(blk) {
+                        *z += (v == 0) as u32;
                     }
                 }
             }
+            let zeros: [u64; 64] = std::array::from_fn(|pos| by_zz[to_zz[pos]] as u64);
             // Ties keep the natural order (a stable sort); DC stays first.
             let key = |i: usize| if i == 0 { 0 } else { zeros[nat[i]] + 1 };
             let mut p: [usize; 64] = std::array::from_fn(|i| i);
@@ -549,9 +552,10 @@ impl<'a> Frame<'a> {
         // below.
         let fb = BlockCtx::new(fine.clone(), [1; 3]);
         // A group's tokens are made twice, once to count them and once to
-        // code them: kept, they were most of what a conversion held.
-        let group = |g: usize, t: &mut Vec<AcToken>| {
-            t.clear();
+        // code them: kept, they were most of what a conversion held. `each`
+        // takes those of one block at a time.
+        let group = |g: usize, each: &mut dyn FnMut(&[AcToken])| {
+            let mut buf = [AcToken(0); 64];
             let (ox, oy) = ((g % groups_x) * 32, (g / groups_x) * 32);
             let (gw, gh) = ((self.xblocks - ox).min(32), (self.yblocks - oy).min(32));
             let mut nz = [[0u8; 32]; 3];
@@ -571,30 +575,33 @@ impl<'a> Frame<'a> {
                             (nz[c][sbx] as usize + nz[c][sbx - 1] as usize).div_ceil(2)
                         };
                         let blk = ch.blk(((oy >> ch.vs) + sby) * ch.bw + (ox >> ch.hs) + sbx);
-                        let coef = |k: usize| blk[orders[c][k]] as i32;
-                        let nonzeros = (1..64).filter(|&k| coef(k) != 0).count();
+                        let order = &orders[c];
+                        // (All below 64; the mask spares a check for each.)
+                        let coefs: [i16; 64] = std::array::from_fn(|k| blk[order[k] & 63]);
+                        let nonzeros =
+                            coefs[1..].iter().map(|&v| (v != 0) as u8).sum::<u8>() as usize;
                         let dc =
                             luma.blk(((oy + by) >> luma.vs) * luma.bw + ((ox + bx) >> luma.hs))[0];
                         let at = (c * 8 + fb.bucket(dc as i32)) as u8;
-                        t.push(AcToken::new(
-                            nonzero_context(predicted, 0, 1),
-                            at,
-                            nonzeros as u32,
-                        ));
+                        buf[0] =
+                            AcToken::new(nonzero_context(predicted, 0, 1), at, nonzeros as u32);
+                        let mut len = 1;
                         nz[c][sbx] = nonzeros as u8;
                         if nonzeros == 0 {
+                            each(&buf[..1]);
                             continue;
                         }
                         let base = NON_ZERO_BUCKETS;
                         let mut left = nonzeros;
                         let mut prev = if nonzeros > 4 { 0 } else { 1 };
                         for k in 1..64 {
-                            let v = coef(k);
+                            let v = coefs[k] as i32;
                             let ctx = base
                                 + COEFF_NUM_NONZERO_CONTEXT[left]
                                 + COEFF_FREQ_CONTEXT[k]
                                 + prev;
-                            t.push(AcToken::new(ctx, at, pack_signed(v)));
+                            buf[k] = AcToken::new(ctx, at, pack_signed(v));
+                            len = k + 1;
                             if v == 0 {
                                 prev = 0;
                                 continue;
@@ -605,17 +612,19 @@ impl<'a> Frame<'a> {
                             }
                             prev = 1;
                         }
+                        each(&buf[..len]);
                     }
                 }
             }
         };
         let mut hist = vec![[0u32; 64]; 3 * 8 * LOCAL];
-        let mut t = Vec::new();
+        let mut t: Vec<AcToken> = Vec::new();
         for g in 0..num_groups {
-            group(g, &mut t);
-            for t in &t {
-                hist[t.place() * LOCAL + t.local() as usize][hybrid(t.value()).0] += 1;
-            }
+            group(g, &mut |block| {
+                for t in block {
+                    hist[t.place() * LOCAL + t.local() as usize][hybrid(t.value()).0] += 1;
+                }
+            });
         }
         let nfine = fb.fine.len() + 1;
         let bctx = BlockCtx::new(fine, choose_block_ctx(&hist, nfine));
@@ -702,7 +711,8 @@ impl<'a> Frame<'a> {
         let mut pass_sections = Vec::new();
         for g in 0..num_groups {
             let mut s = Bits::default();
-            group(g, &mut t);
+            t.clear();
+            group(g, &mut |block| t.extend_from_slice(block));
             acc.put_all(&mut s, t.iter().map(|t| t.coded(&block_ctx, bctx.num)));
             pass_sections.push(s);
         }
