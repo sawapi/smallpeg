@@ -11,7 +11,7 @@ use smallpeg::{Encoder, QuantPreset, Sampling};
 
 let jpeg = Encoder::new(85)                // quality 1..=100
     .sampling(Sampling::S420)              // or S444: full-resolution chroma
-    .quant_preset(QuantPreset::Photo)      // default; AnnexK suits scans and documents
+    .quant_preset(QuantPreset::Photo)      // default
     .progressive(true)                     // default; the smaller of progressive and
                                            // baseline is kept
     .encode_rgb(&rgb, width, height);
@@ -121,7 +121,7 @@ CMYK and YCCK JPEGs (Adobe APP14) are decoded to their stored values and
 re-encoded without an RGB round trip:
 
 ```rust
-if let Some(img) = smallpeg::decode_cmyk(&cmyk_jpeg) {
+if let Ok(img) = smallpeg::decode_cmyk(&cmyk_jpeg) {
     let (w, h) = (img.width / 2, img.height / 2);
     let small = smallpeg::resize_cmyk(&img.pixels, img.width, img.height, w, h);
     let mut enc = smallpeg::Encoder::new(85);

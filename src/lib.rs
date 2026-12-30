@@ -197,9 +197,7 @@ pub struct Encoder {
     quality: u8,
     sampling: Sampling,
     quant: QuantPreset,
-    /// None = default lambda with the per-image gradient gate enabled;
-    /// Some = fixed lambda, gate disabled (predictable for tuning).
-    lambda: Option<f32>,
+    lambda: f32,
     deadzone: (f32, f32),
     /// AQ-lite (ringing control): (flat pixel-variance threshold, strong
     /// threshold, lambda gain < 1 applied to at-risk blocks, lambda boost
@@ -377,7 +375,7 @@ impl Encoder {
             quality: quality.clamp(1, 100),
             sampling: Sampling::S420,
             quant: QuantPreset::Photo,
-            lambda: None,
+            lambda: DEFAULT_LAMBDA,
             deadzone: (DEADZONE_ALPHA, DEADZONE_CAP),
             aq_lite: (AQ_FLAT_VAR, AQ_STRONG_VAR, AQ_GAIN, AQ_BOOST),
             table_tweak: (1.0, 0.0),
@@ -518,12 +516,10 @@ impl Encoder {
     }
 
     /// Override the trellis rate-distortion lambda. Exposed for tuning;
-    /// the default is right for almost everyone. An explicit lambda also
-    /// disables the per-image gradient escalation, so measurements see
-    /// exactly the value they set.
+    /// the default is right for almost everyone.
     #[doc(hidden)]
     pub fn trellis_lambda(mut self, lambda: f32) -> Self {
-        self.lambda = Some(lambda.max(0.0));
+        self.lambda = lambda.max(0.0);
         self
     }
 
@@ -845,11 +841,10 @@ impl Encoder {
             width as u16,
             height as u16,
             &self.app_markers(),
-            self.lambda.unwrap_or(DEFAULT_LAMBDA),
+            self.lambda,
             chroma_scale,
             freq_gamma,
             self.progressive,
-            self.lambda.is_none(),
             self.deadzone,
             self.aq_lite,
             true,
@@ -909,11 +904,10 @@ impl Encoder {
             width as u16,
             height as u16,
             &self.app_markers(),
-            self.lambda.unwrap_or(DEFAULT_LAMBDA),
+            self.lambda,
             self.chroma_scale(),
             0.0,
             self.progressive,
-            self.lambda.is_none(),
             self.deadzone,
             self.aq_lite,
             true,

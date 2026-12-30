@@ -144,7 +144,7 @@ const jpeg = await smallpeg.encode(pixels, { quality: 80 });
 | `iccProfile(jpeg)` | The embedded color profile, or `undefined` |
 | `info(jpeg)` | `{ width, height, components, progressive, orientation }`, or `undefined` |
 | `decode(jpeg)` | Image (gray or RGB), or `undefined` |
-| `whyNot(jpeg, fn)` | Why one of the functions above returned `undefined`: `"not-jpeg"`, `"damaged"`, `"unsupported"` or `"too-large"` |
+| `whyNot(jpeg, fn)` | Why `optimize`, `upright`, `stripMetadata`, `info` or `decode` returned `undefined`: `"not-jpeg"`, `"damaged"`, `"unsupported"` or `"too-large"` |
 | `applyOrientation(image, orientation)` | Upright image |
 | `resize(image, width, height, { linear })` | Resized image |
 | `crop(image, { x, y, width, height })` | Cropped image, or `undefined` |

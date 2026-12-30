@@ -13,13 +13,18 @@ JPEGs needs small changes; the npm functions work as before.
 - `Encoder` makes smaller files at equal quality with its default tables:
   on images not used to choose them, 1.5% (DSSIM) to 8% (SSIMULACRA2) for
   photographs at 4:2:0, with butteraugli unchanged, and 5 to 8% for
-  rendered documents. Smooth gradients show less banding and come out up
-  to about a quarter larger, a few hundred bytes. A quality number keeps
-  about the same meaning: up to 90, photographs come out within a few
-  percent of the size before and documents a little better; above that,
-  files are 3 to 20% larger, and better. The `Photo` tables for luma and
-  chroma now differ, for RGB, grayscale and CMYK. `AnnexK` output has not
-  changed, apart from the next point.
+  rendered documents. The `Photo` tables for luma and chroma now differ,
+  for RGB, grayscale and CMYK.
+- With the same quality number, part of that gain goes into better quality
+  instead of size. At the default 80, four full-size photographs came out
+  from 1% smaller to 2% larger and scored higher with SSIMULACRA2; copies
+  scaled down to 1200 pixels came out 4 to 10% larger. Above 90, files are 3 to 20% larger, and
+  better. Smooth gradients show less banding and come out up to about 30%
+  larger, 1 or 2 KB. If size matters more to you, lower the number a
+  little.
+- `Encoder` no longer computes images that look like smooth gradients a
+  second time, which seldom changed the file. With `AnnexK`, such images
+  are 1 to 2% larger at equal quality.
 - White paper stays white: at many qualities up to 50, and with `AnnexK`
   up to 67, areas of pure white decoded as 254 or a little less. Files at
   those qualities change by up to about 2% in size.

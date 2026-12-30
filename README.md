@@ -117,7 +117,7 @@ fn main() -> std::io::Result<()> {
 - [API reference](https://docs.rs/smallpeg) on docs.rs; the
   [JavaScript API](https://github.com/sawapi/smallpeg/blob/main/docs/npm-api.md)
 - [Provenance](https://github.com/sawapi/smallpeg/blob/main/THIRD_PARTY.md):
-  sources of the techniques and the quantization table
+  sources of the techniques and the quantization tables
 
 ## Requirements
 
