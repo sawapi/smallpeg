@@ -25,6 +25,10 @@ entries before it record development that preceded publication.
 - Lossless optimization takes 6 to 10% less time for most images measured,
   and 11 to 19% less in WebAssembly; encoding, 3 to 6% and 5 to 10% less.
   The files are the same.
+- The command takes `-q` for `--quality`, and says so when the folder of the
+  output does not exist or cannot be written to.
+- The documentation lists the JPEGs that are not converted to JPEG XL, and
+  says that `strip_metadata` loses an orientation that only the XMP has.
 
 ## 0.21.0
 
