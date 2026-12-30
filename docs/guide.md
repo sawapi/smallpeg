@@ -162,7 +162,8 @@ JPEG's coefficients are stored as they are, so the image is the same and
 only the entropy coding changes; a photo comes out about 10% smaller than
 the optimized JPEG. Unless turned off with
 `JxlOptions::reconstruction(false)`, the file also holds what a JPEG XL
-decoder needs to write the original JPEG back byte for byte.
+decoder needs to write the original JPEG back byte for byte. With that, a
+JPEG under about 3 KB can come out larger.
 
 ```toml
 smallpeg = { version = "0.22", features = ["jxl"] }
@@ -184,7 +185,7 @@ Not converted:
 - kinds of JPEG the rest of the crate does not read either, such as
   arithmetic-coded and lossless ones (`Error::Unsupported`)
 - a quantization table with a zero in it, which JPEG XL has no way to
-  store (`Error::Damaged`)
+  store (`Error::Unsupported`)
 - over 100 megapixels or 128 scans, unless `JxlOptions::limits` allows
   more (`Error::TooLarge`)
 

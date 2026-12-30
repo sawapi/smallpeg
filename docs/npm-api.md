@@ -23,11 +23,11 @@ keeps its color profile but no other metadata (EXIF, GPS position):
 
 When the name of the output ends in `.jxl`, the command writes JPEG XL
 instead, as [`toJxl`](#tojxljpeg-options) does. The image stays as it is, so
-the options above are refused. The names of other image formats, such as
-`.png`, are refused too.
+the options above are refused. The names of other common image formats,
+such as `.png`, are refused too; any other name gets a JPEG.
 
 `-` in place of a file is standard input or output; the line that reports
-the sizes then goes to standard error.
+the sizes then goes to standard error. Standard output is always a JPEG.
 
 The output is written only once it is complete, so it can be the input
 file. The command exits with 1 and a message on standard error if it fails.
@@ -392,7 +392,8 @@ it, over 100 megapixels or 128 scans, files over 512 MB, and input it
 cannot read. Color and grayscale JPEGs,
 baseline and progressive. The JPEG's coefficients are
 stored as they are, so the image is the same; a photo's file comes out
-about 10% smaller. The color profile, Exif and XMP carry over
+about 10% smaller. A JPEG under about 3 KB can come out larger, unless
+`reconstruction` is off. The color profile, Exif and XMP carry over
 (`stripMetadata` first removes Exif and XMP). A color profile that is
 damaged, for another kind of image or of a kind some decoders cannot use
 stays only in the reconstruction data, as they would refuse the file for

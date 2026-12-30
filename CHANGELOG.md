@@ -17,19 +17,24 @@ a JPEG under another format's name.
 - JPEG XL files are smaller: most photographs and documents by up to 1%,
   photographs full of fine detail by 2 to 6%, ones that had been saved as
   JPEG before by 2 to 10%, and sheet music, the best case found, by 8 to
-  13%. Some files under 500 bytes grow by a byte or two.
+  13%. Of small files, about 1 in 20 grows, by up to 3% (some 100 bytes).
 - Converting to JPEG XL takes 6 to 10% less time in native builds for most
   images measured, and 2 to 13% less in WebAssembly.
 - With the `parallel` feature, `jpeg_to_jxl` uses several threads. On one
   machine an 8-megapixel photo took 69 ms with four threads and 152 ms with
   one, a page of text 7.5 and 13 ms. The files are the same.
-  `JxlOptions::threads` sets the number, as `Encoder::threads` does.
+  `JxlOptions::threads` sets the number, as `Encoder::threads` does; with 1
+  it starts none.
 - The `smallpeg` command writes a JPEG XL file when the output's name ends
   in `.jxl`. It used to put a JPEG under that name, as it did for `.png`,
-  `.webp` and other image formats it does not write; those are refused now.
+  `.webp` and the like; the names of other common image formats are refused
+  now.
 - npm: `whyNot(jpeg, "toJxl")` from `smallpeg/jxl` and its worker says why
   `toJxl` returned `undefined`: `"not-jpeg"`, `"damaged"`, `"unsupported"`
   or `"too-large"`.
+- `jpeg_to_jxl` gives `Error::Unsupported`, not `Damaged`, for a JPEG with a
+  zero in a quantization table: the file is whole, but JPEG XL cannot store
+  that.
 - The documentation lists the JPEGs that are not converted to JPEG XL.
 
 ## 0.21.0

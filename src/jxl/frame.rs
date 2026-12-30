@@ -398,7 +398,7 @@ impl<'a> Frame<'a> {
             let qz = p.qts[j.tq as usize].as_ref().ok_or(Error::Damaged)?;
             // A zero step is no quantizer a JPEG XL decoder accepts.
             if qz.contains(&0) {
-                return Err(Error::Damaged);
+                return Err(Error::Unsupported);
             }
             let mut q = [0u16; 64];
             for k in 0..64 {

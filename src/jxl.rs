@@ -54,6 +54,9 @@ use frame::Frame;
 /// }
 /// ```
 ///
+/// A JPEG under about 3 KB can come out larger, as that data then takes
+/// more than is saved.
+///
 /// With the `parallel` feature it uses several threads
 /// ([`JxlOptions::threads`]), except to read the JPEG; the output is the
 /// same. It takes about 4 to 12 bytes of memory per pixel besides the
@@ -117,8 +120,8 @@ pub struct JxlOptions {
     pub reconstruction: bool,
     /// Number of worker threads used with the `parallel` feature, as in
     /// [`Encoder::threads`](crate::Encoder::threads): 0, the default, is
-    /// the available cores up to 8. Small images use fewer. The output is
-    /// the same for any count.
+    /// the available cores up to 8, and 1 starts none. Small images use
+    /// fewer. The output is the same for any count.
     pub threads: usize,
 }
 
@@ -610,7 +613,7 @@ mod tests {
         assert!(jpeg_to_jxl(&jpeg).is_ok());
         let dqt = jpeg.windows(2).position(|w| w == [0xFF, 0xDB]).unwrap();
         jpeg[dqt + 5 + 63] = 0;
-        assert!(jpeg_to_jxl(&jpeg).is_err());
+        assert_eq!(jpeg_to_jxl(&jpeg), Err(Error::Unsupported));
     }
 
     /// Components may have any ids, which say nothing about the image
