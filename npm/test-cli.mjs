@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { decode, encode, iccProfile, info } from "smallpeg";
+import { toJxl } from "smallpeg/jxl";
 
 const dir = mkdtempSync(join(tmpdir(), "smallpeg-cli-"));
 const at = (name) => join(dir, name);
@@ -64,6 +65,18 @@ try {
   assert.equal(info(readFileSync(at("wide.jpg"))).width, 96);
   assert.match(works("small.jpg", "-o", "big.jpg", "--quality", "100"), /\(\+.*lower --quality/);
 
+  // To JPEG XL, by the name of the output.
+  for (const name of ["out.jxl", "OUT2.JXL"]) {
+    assert.match(works("in.jpg", "-o", name), /^\d+ -> \d+ bytes \(-[\d.]+%\)\n$/);
+    assert.ok(readFileSync(at(name)).equals(toJxl(input).data));
+  }
+  // Without what rebuilds the JPEG where the format cannot describe it:
+  // here a grayscale frame header with sampling factors it does not have.
+  const gray = Buffer.from(encode({ data: data.subarray(0, width * height), width, height, channels: 1 }));
+  gray[gray.findIndex((b, i) => b === 0xff && (gray[i + 1] === 0xc0 || gray[i + 1] === 0xc2)) + 11] = 0x41;
+  writeFileSync(at("gray.jpg"), gray);
+  assert.match(works("gray.jpg", "-o", "gray.jxl"), /; the original JPEG cannot be had back from it, so keep that too$/m);
+
   // Over the input itself, keeping its permissions; no file left behind.
   writeFileSync(at("self.jpg"), input);
   if (!windows) chmodSync(at("self.jpg"), 0o600);
@@ -117,6 +130,13 @@ try {
   writeFileSync(at("cmyk.jpg"), readFileSync(new URL("../fuzz/seeds/cmyk.jpg", import.meta.url)));
   fails(/CMYK JPEG cannot be encoded again; leave the options out/, "cmyk.jpg", "-o", "no.jpg", "--quality", "50");
   works("cmyk.jpg", "-o", "cmyk-small.jpg");
+  fails(/cmyk\.jpg: a CMYK JPEG cannot be converted to JPEG XL$/m, "cmyk.jpg", "-o", "no.jxl");
+  fails(/not a JPEG$/m, "text.jpg", "-o", "no.jxl");
+  fails(/damaged or incomplete$/m, "cut.jpg", "-o", "no.jxl");
+  for (const option of ["--quality", "--max-width", "--max-height"]) {
+    fails(/a \.jxl file keeps the image as it is/, "in.jpg", "-o", "no.jxl", option, "50");
+  }
+  for (const name of ["no.png", "no.WebP", "no.avif"]) fails(/cannot write \.\w+ files, only \.jpg and \.jxl$/m, "in.jpg", "-o", name);
   const huge = readFileSync(at("in.jpg"));
   const sof = huge.findIndex((b, i) => b === 0xff && (huge[i + 1] === 0xc0 || huge[i + 1] === 0xc2));
   huge.fill(0xff, sof + 5, sof + 9);
@@ -126,6 +146,8 @@ try {
   arithmetic[sof + 1] = 0xc9;
   writeFileSync(at("arithmetic.jpg"), arithmetic);
   fails(/a kind of JPEG smallpeg cannot handle/, "arithmetic.jpg", "-o", "no.jpg");
+  fails(/a kind of JPEG smallpeg cannot handle/, "arithmetic.jpg", "-o", "no.jxl");
+  fails(/65535 x 65535 is over the limit/, "huge.jpg", "-o", "no.jxl");
   fails(/ENOENT/, "missing.jpg", "-o", "no.jpg");
   fails(/ENOENT/, "in.jpg", "-o", "nowhere/no.jpg");
   fails(/one input file/, "in.jpg", "small.jpg", "-o", "no.jpg");
@@ -133,7 +155,7 @@ try {
   fails(/--help/, "in.jpg", "-o", "no.jpg", "--qualty", "50");
   for (const q of ["0", "101", "8.5", "x", ""]) fails(/whole number/, "in.jpg", "-o", "no.jpg", "--quality", q);
   fails(/whole number/, "in.jpg", "-o", "no.jpg", "--max-width", "0");
-  assert.ok(!existsSync(at("no.jpg")));
+  assert.deepEqual(readdirSync(dir).filter((f) => /^no\./i.test(f)), []);
   assert.deepEqual(readdirSync(dir).filter((f) => f.endsWith(".tmp")), []);
 
   assert.match(works("--help"), /usage:/);
