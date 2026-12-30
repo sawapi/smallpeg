@@ -41,6 +41,7 @@ Something else fits better when you
 cargo add smallpeg      # Rust
 npm install smallpeg    # Node and the browser
 npx smallpeg photo.jpg -o smaller.jpg    # or straight from the command line
+npx smallpeg photo.jpg -o photo.jxl      # the same, as JPEG XL
 ```
 
 The npm package has its own [README](https://github.com/sawapi/smallpeg/blob/main/npm/README.md)

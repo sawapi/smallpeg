@@ -48,6 +48,12 @@ Or encode it again, reduced to fit:
 npx smallpeg photo.jpg -o small.jpg --quality 80 --max-width 1600
 ```
 
+Or convert it to JPEG XL, from which the original file can be had back:
+
+```sh
+npx smallpeg photo.jpg -o photo.jxl
+```
+
 ## Install
 
 ```sh

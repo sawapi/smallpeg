@@ -7,6 +7,7 @@ function's documentation shows up in editors.
 
 ```sh
 npx smallpeg <in.jpg> -o <out.jpg> [options]
+npx smallpeg <in.jpg> -o <out.jxl>
 ```
 
 Without options this is [`optimize`](#optimizejpeg-options): the pixels and
@@ -19,6 +20,11 @@ keeps its color profile but no other metadata (EXIF, GPS position):
 - `--quality <n>`: 1 to 100, default 80.
 - `--max-width <n>`, `--max-height <n>`: reduce to fit, keeping the aspect
   ratio. Images are never enlarged.
+
+When the name of the output ends in `.jxl`, the command writes JPEG XL
+instead, as [`toJxl`](#tojxljpeg-options) does. The image stays as it is, so
+the options above are refused. The names of other image formats, such as
+`.png`, are refused too.
 
 `-` in place of a file is standard input or output; the line that reports
 the sizes then goes to standard error.
