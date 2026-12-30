@@ -165,7 +165,7 @@ the optimized JPEG. Unless turned off with
 decoder needs to write the original JPEG back byte for byte.
 
 ```toml
-smallpeg = { version = "0.21", features = ["jxl"] }
+smallpeg = { version = "0.22", features = ["jxl"] }
 ```
 
 ```rust
@@ -203,8 +203,9 @@ sets the number of threads (by default the available cores, up to 8; at
 most 64). Small images use fewer, where threads would not pay off. The
 output is byte-identical for any thread count. `optimize_jpeg` and
 `upright_jpeg` use threads too where they write progressive output, with
-the default number. It is not available on `wasm32-unknown-unknown`.
+the default number, and `jpeg_to_jxl` for most of its work, with
+`JxlOptions::threads` to set how many. It is not available on `wasm32-unknown-unknown`.
 
 ```toml
-smallpeg = { version = "0.21", features = ["parallel"] }
+smallpeg = { version = "0.22", features = ["parallel"] }
 ```
