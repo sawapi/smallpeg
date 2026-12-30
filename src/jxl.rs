@@ -338,12 +338,12 @@ mod tests {
         for (name, with, without) in [
             (
                 "beach.thumb.jpg",
-                0xfdd56c307edd6e18u64,
-                0xa9000c03ce7bcdc2u64,
+                0x6c0ad321384224d1u64,
+                0x4ca552a2192ed493u64,
             ),
-            ("lagoon.jpg", 0x5b645645dc391a64, 0x30f9e0ba04783fe0),
+            ("lagoon.jpg", 0xc689cdbb6c4cbb66, 0xce8372d49948f70f),
             // One whose blocks split into several contexts by their DC.
-            ("autumn-leaves.jpg", 0x49d52b25270f46d6, 0x666e313de2038bd8),
+            ("autumn-leaves.jpg", 0x40e56801115ae1a5, 0xb55ff1a3e33a80a9),
         ] {
             // The samples are not in the published crate, which has no
             // such directory; where it is, they have to be in it.

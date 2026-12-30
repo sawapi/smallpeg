@@ -1,7 +1,7 @@
 //! The color profile in the codestream.
 
 use super::bits::Bits;
-use super::entropy::{Tokens, hybrid, write_histograms_of};
+use super::entropy::{FINE, FINE_TOKENS, Tokens, write_histograms_of};
 
 /// Whether a profile says what the colors of an image with `channels`
 /// channels are, in a way decoders can use. For a JPEG they ignore one
@@ -260,9 +260,9 @@ fn coded(stream: &[u8]) -> Bits {
     }
     let mut w = Bits::default();
     w.u64(stream.len() as u64);
-    let mut hists = vec![vec![0u32; 48]; 41];
+    let mut hists = vec![vec![0u32; FINE_TOKENS]; 41];
     for &(c, v) in &tokens {
-        hists[c as usize][hybrid(v).0] += 1;
+        hists[c as usize][FINE.of(v).0] += 1;
     }
     if stream.len() >= 1 << 16 {
         // libjxl refuses a profile that takes less than 1/256 of its bytes

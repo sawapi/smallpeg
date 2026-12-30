@@ -3,17 +3,118 @@
 use super::bits::{Bits, ceil_log2};
 use crate::math::log2;
 
-/// A value split into a prefix-coded token and raw bits: the hybrid
-/// integer configuration with split exponent 4, two mantissa bits in the
-/// token and none from the bottom.
-pub(super) fn hybrid(v: u32) -> (usize, u32, u32) {
-    if v < 16 {
-        return (v as usize, 0, 0);
+/// How values split into an entropy-coded token and raw bits: the format's
+/// hybrid integer configuration, with no token bits from the bottom.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Split {
+    /// Values below two to this are tokens themselves.
+    exponent: u32,
+    /// Bits after the leading one that go into the token.
+    msb: u32,
+}
+
+impl Split {
+    const fn new(exponent: u32, msb: u32) -> Split {
+        Split { exponent, msb }
     }
-    let n = 31 - v.leading_zeros();
-    let m = (v >> (n - 2)) & 3;
-    let nb = n - 2;
-    ((16 + ((n - 4) << 2) + m) as usize, nb, v & ((1 << nb) - 1))
+
+    /// The token, and how many raw bits follow it and which.
+    pub(super) fn of(self, v: u32) -> (usize, u32, u32) {
+        if v < 1 << self.exponent {
+            return (v as usize, 0, 0);
+        }
+        let n = 31 - v.leading_zeros();
+        let nb = n - self.msb;
+        let row = (n - self.exponent) << self.msb;
+        // (Without its leading one.)
+        let msb = (v >> nb) - (1 << self.msb);
+        (
+            ((1 << self.exponent) + row + msb) as usize,
+            nb,
+            v & ((1 << nb) - 1),
+        )
+    }
+
+    /// The least value with this token.
+    fn least(self, t: usize) -> u32 {
+        let t = t as u32;
+        if t < 1 << self.exponent {
+            return t;
+        }
+        let t = t - (1 << self.exponent);
+        let (row, msb) = (t >> self.msb, t & ((1 << self.msb) - 1));
+        (1 << self.msb | msb) << (self.exponent + row - self.msb)
+    }
+}
+
+/// The split estimates are made with.
+pub(super) const PLAIN: Split = Split::new(4, 2);
+/// The split tokens are counted by. Every one of `SPLITS` puts all values
+/// with the same token here into one token of its own.
+pub(super) const FINE: Split = Split::new(7, 4);
+/// Tokens `FINE` gives values up to 65,535.
+pub(super) const FINE_TOKENS: usize = 272;
+/// What each code chooses from.
+const SPLITS: [Split; 5] = [
+    Split::new(3, 1),
+    PLAIN,
+    Split::new(5, 3),
+    Split::new(6, 4),
+    FINE,
+];
+
+/// The counts of `FINE` tokens as those of `split`, up to the last that
+/// occurs, and the raw bits that go with them.
+pub(super) fn regroup(fine: &[u32], split: Split) -> (Vec<u32>, u64) {
+    let fine = &fine[..used_len(fine)];
+    let mut h = Vec::with_capacity(fine.len());
+    let mut raw = 0;
+    let mut at = 0;
+    while at < fine.len() {
+        // The `FINE` tokens of one token are neighbors, up to the one its
+        // greatest value has.
+        let (_, nb, _) = split.of(FINE.least(at));
+        let end = FINE.of(FINE.least(at) + ((1 << nb) - 1)).0 + 1;
+        let c = fine[at..end.min(fine.len())].iter().sum::<u32>();
+        h.push(c);
+        raw += nb as u64 * c as u64;
+        at = end;
+    }
+    (h, raw)
+}
+
+/// The length of `h` without the zeros at its end.
+pub(super) fn used_len(h: &[u32]) -> usize {
+    let mut len = h.len();
+    // Eight at a time while there are many.
+    while len >= 8 && h[len - 8..len].iter().fold(0, |a, &c| a | c) == 0 {
+        len -= 8;
+    }
+    h[..len].iter().rposition(|&c| c > 0).map_or(0, |i| i + 1)
+}
+
+/// The split that codes these `FINE` tokens in the fewest bits, by
+/// estimate, and their counts under it, up to the last that occurs.
+fn best_split(fine: &[u32]) -> (Split, Vec<u32>) {
+    let mut best = (f64::INFINITY, PLAIN, vec![0]);
+    for split in SPLITS {
+        let (h, raw) = regroup(fine, split);
+        // An ANS alphabet has at most 256 symbols.
+        if h.is_empty() || h.len() > 256 {
+            continue;
+        }
+        let total = h.iter().sum::<u32>() as f64;
+        // Describing the code takes about 6 bits for a symbol that occurs
+        // and 2 for one that does not.
+        let describe = raw as f64 + 2.0 * h.len() as f64;
+        let bits = h.iter().filter(|&&c| c > 0).fold(describe, |bits, &c| {
+            bits + c as f64 * log2(total / c as f64) + 4.0
+        });
+        if bits < best.0 {
+            best = (bits, split, h);
+        }
+    }
+    (best.1, best.2)
 }
 
 /// Symbols to code: (context, value).
@@ -22,6 +123,8 @@ pub(super) type Tokens = Vec<(u32, u32)>;
 /// Entropy codes for a set of contexts, and the map from context to code.
 pub(super) struct Code {
     ctx_map: Vec<u8>,
+    /// How each code's values split.
+    splits: Vec<Split>,
     codes: Codes,
 }
 
@@ -51,7 +154,7 @@ impl Code {
             Codes::Prefix { lens, codes } => {
                 for (c, v) in tokens {
                     let cl = self.ctx_map[c as usize] as usize;
-                    let (t, nb, bits) = hybrid(v);
+                    let (t, nb, bits) = self.splits[cl].of(v);
                     w.put(lens[cl][t] as u32, codes[cl][t] as u64);
                     w.put(nb, bits as u64);
                 }
@@ -63,7 +166,7 @@ impl Code {
                 let mut out: Vec<(u64, u32)> = Vec::with_capacity(tokens.size_hint().0);
                 for (c, v) in tokens.rev() {
                     let cl = self.ctx_map[c as usize] as usize;
-                    let (t, nb, bits) = hybrid(v);
+                    let (t, nb, bits) = self.splits[cl].of(v);
                     let (f, before) = freq[cl << 8 | t];
                     let (f, mut bits, mut nb) = (f as u32, bits as u64, nb);
                     // The refill goes ahead of the raw bits.
@@ -144,15 +247,15 @@ fn add(to: &mut Vec<u32>, h: &[u32]) {
 }
 
 /// Groups contexts with similar statistics: returns the cluster of each
-/// context and the summed histogram of each cluster.
-fn cluster(hists: &[Vec<u32>]) -> (Vec<u8>, Vec<Vec<u32>>) {
+/// context and how many clusters there are.
+fn cluster(hists: &[Vec<u32>]) -> (Vec<u8>, usize) {
     const MAX_CLUSTERS: usize = 128;
     let used: Vec<usize> = (0..hists.len())
         .filter(|&i| hists[i].iter().any(|&c| c > 0))
         .collect();
     let mut map = vec![0u8; hists.len()];
     if used.is_empty() {
-        return (map, vec![vec![0]]);
+        return (map, 1);
     }
     // Seeds, farthest first: each next seed is the histogram that would
     // cost the most to merge into the nearest seed so far.
@@ -248,15 +351,14 @@ fn cluster(hists: &[Vec<u32>]) -> (Vec<u8>, Vec<Vec<u32>>) {
         }
         map[i] = *to as u8;
     }
-    let centers = sum_of(&nearest);
-    // Drop empty clusters and renumber.
-    let mut renum = vec![u8::MAX; centers.len()];
-    let mut out = Vec::new();
+    // Renumber the clusters that are not empty.
+    let mut renum = vec![u8::MAX; seeds.len()];
+    let mut count = 0;
     for &i in &used {
-        let c = map[i] as usize;
-        if renum[c] == u8::MAX {
-            renum[c] = out.len() as u8;
-            out.push(centers[c].clone());
+        let c = &mut renum[map[i] as usize];
+        if *c == u8::MAX {
+            *c = count as u8;
+            count += 1;
         }
     }
     let mut prev = 0u8;
@@ -269,7 +371,7 @@ fn cluster(hists: &[Vec<u32>]) -> (Vec<u8>, Vec<Vec<u32>>) {
             map[i] = prev;
         }
     }
-    (map, out)
+    (map, count)
 }
 
 /// Huffman code lengths for `freq`, at most `limit` bits.
@@ -464,7 +566,7 @@ pub(super) fn write_histograms(
 ) -> Code {
     let mut hists: Vec<Vec<u32>> = vec![Vec::new(); num_ctx];
     for (c, v) in tokens {
-        let t = hybrid(v).0;
+        let t = FINE.of(v).0;
         let h = &mut hists[c as usize];
         if h.len() <= t {
             h.resize(t + 1, 0);
@@ -474,37 +576,38 @@ pub(super) fn write_histograms(
     write_histograms_of(w, hists)
 }
 
-/// [`write_histograms`] for tokens already counted, by context.
+/// [`write_histograms`] for `FINE` tokens already counted, by context.
 pub(super) fn write_histograms_of(w: &mut Bits, hists: Vec<Vec<u32>>) -> Code {
     let num_ctx = hists.len();
-    let (ctx_map, clusters) = if num_ctx == 1 {
-        (vec![0], vec![hists[0].clone()])
+    let (ctx_map, count) = if num_ctx == 1 {
+        (vec![0], 1)
     } else {
-        cluster(&hists)
+        let plain: Vec<Vec<u32>> = hists.iter().map(|h| regroup(h, PLAIN).0).collect();
+        cluster(&plain)
     };
     w.bit(false); // no LZ77
     if num_ctx > 1 {
         write_context_map(w, &ctx_map);
     }
-    // The alphabet of each cluster ends at its last symbol used.
-    let clusters: Vec<Vec<u32>> = clusters
-        .into_iter()
-        .map(|mut h| {
-            let size = h.iter().rposition(|&c| c > 0).map_or(1, |i| i + 1);
-            h.resize(size, 0);
-            h
-        })
-        .collect();
+    let mut sums: Vec<Vec<u32>> = vec![Vec::new(); count];
+    for (h, &c) in hists.iter().zip(&ctx_map) {
+        add(&mut sums[c as usize], h);
+    }
+    let (splits, clusters): (Vec<Split>, Vec<Vec<u32>>) =
+        sums.iter().map(|h| best_split(h)).unzip();
 
-    let (pw, prefix, pbits) = prefix_codes(&clusters);
+    let (pw, prefix, pbits) = prefix_codes(&clusters, &splits);
     let max_alpha = clusters.iter().map(|h| h.len()).max().unwrap();
-    let log_alpha = ceil_log2(max_alpha).max(5);
+    // The direct tokens of a split have to fit, used or not.
+    let direct = splits.iter().map(|s| s.exponent).max().unwrap();
+    let log_alpha = ceil_log2(max_alpha).max(5).max(direct);
     if log_alpha <= 8 {
-        let (aw, ans, abits) = ans_codes(&clusters, log_alpha);
+        let (aw, ans, abits) = ans_codes(&clusters, &splits, log_alpha);
         if aw.len() as f64 + abits + 32.0 < pw.len() as f64 + pbits {
             w.append(&aw);
             return Code {
                 ctx_map,
+                splits,
                 codes: ans,
             };
         }
@@ -512,19 +615,28 @@ pub(super) fn write_histograms_of(w: &mut Bits, hists: Vec<Vec<u32>>) -> Code {
     w.append(&pw);
     Code {
         ctx_map,
+        splits,
         codes: prefix,
+    }
+}
+
+/// Writes a split for codes of up to two to the `log_alpha` symbols.
+fn write_split(w: &mut Bits, s: Split, log_alpha: u32) {
+    w.put(ceil_log2(log_alpha as usize + 1), s.exponent as u64);
+    // With as many direct tokens as symbols, no value needs more.
+    if s.exponent != log_alpha {
+        w.put(ceil_log2(s.exponent as usize + 1), s.msb as u64);
+        w.put(ceil_log2((s.exponent - s.msb) as usize + 1), 0); // low bits
     }
 }
 
 /// Prefix codes for `clusters`: the written description, the codes and
 /// the bits the symbols will take (raw bits excluded).
-fn prefix_codes(clusters: &[Vec<u32>]) -> (Bits, Codes, f64) {
+fn prefix_codes(clusters: &[Vec<u32>], splits: &[Split]) -> (Bits, Codes, f64) {
     let mut w = Bits::default();
     w.bit(true); // prefix codes
-    for _ in clusters {
-        w.put(4, 4); // split exponent
-        w.put(3, 2); // mantissa bits in the token
-        w.put(2, 0); // low bits in the token
+    for &s in splits {
+        write_split(&mut w, s, 15);
     }
     for h in clusters {
         write_varint16(&mut w, h.len() as u32 - 1);
@@ -551,15 +663,12 @@ fn prefix_codes(clusters: &[Vec<u32>]) -> (Bits, Codes, f64) {
 }
 
 /// ANS codes for `clusters`, as [`prefix_codes`].
-fn ans_codes(clusters: &[Vec<u32>], log_alpha: u32) -> (Bits, Codes, f64) {
+fn ans_codes(clusters: &[Vec<u32>], splits: &[Split], log_alpha: u32) -> (Bits, Codes, f64) {
     let mut w = Bits::default();
     w.bit(false); // ANS
     w.put(2, (log_alpha - 5) as u64);
-    let se_bits = ceil_log2(log_alpha as usize + 1);
-    for _ in clusters {
-        w.put(se_bits, 4); // split exponent
-        w.put(3, 2); // mantissa bits in the token: ceil_log2(4 + 1) bits
-        w.put(2, 0); // low bits: ceil_log2(4 - 2 + 1) bits
+    for &s in splits {
+        write_split(&mut w, s, log_alpha);
     }
     let mut freq = vec![(0u16, 0u16); clusters.len() << 8];
     let mut slots = Vec::new();
@@ -818,4 +927,30 @@ fn ans_slots(f: &[u16], log_alpha: u32) -> Vec<Vec<u16>> {
     }
     debug_assert!(slots.iter().all(|v| v.iter().all(|&x| x != u16::MAX)));
     slots
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Tokens counted by `FINE` can be counted again by any other split,
+    /// and a decoder gets each value back.
+    #[test]
+    fn fine_tokens_refine_every_split() {
+        let mut last = usize::MAX;
+        for v in 0..1u32 << 18 {
+            let (fine, ..) = FINE.of(v);
+            assert_eq!(fine < FINE_TOKENS, v < 1 << 16, "{v}");
+            if fine != last {
+                assert_eq!(FINE.least(fine), v);
+                last = fine;
+            }
+            for split in SPLITS {
+                let (t, nb, bits) = split.of(v);
+                assert_eq!(split.least(t) + bits, v, "{split:?}");
+                let least = split.of(FINE.least(fine));
+                assert_eq!((t, nb), (least.0, least.1), "{split:?} {v}");
+            }
+        }
+    }
 }
