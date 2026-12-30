@@ -101,19 +101,23 @@ struct Sums {
     total: u32,
     /// Symbols that occur.
     used: u32,
-    /// `n log2 n` of each count, and their sum.
-    each: Vec<f64>,
+    /// Each symbol's count and its `n log2 n`, for the whole alphabet.
+    each: Vec<(u32, f64)>,
+    /// Those `n log2 n` added up.
     sum: f64,
     /// Estimated bits to code the histogram's symbols and describe it.
     cost: f64,
 }
 
 impl Sums {
-    fn new(h: &[u32], small: &[f64]) -> Sums {
-        let each: Vec<f64> = h.iter().map(|&c| n_log_n(c, small)).collect();
+    fn new(h: &[u32], alphabet: usize, small: &[f64]) -> Sums {
+        let mut each = vec![(0, 0.0); alphabet];
+        for (e, &c) in each.iter_mut().zip(h) {
+            *e = (c, n_log_n(c, small));
+        }
         let total = h.iter().sum();
         let used = h.iter().filter(|&&c| c > 0).count() as u32;
-        let sum = each.iter().sum();
+        let sum = each.iter().map(|e| e.1).sum();
         let cost = Sums::cost(total, used, sum, small);
         Sums {
             total,
@@ -131,11 +135,12 @@ impl Sums {
     }
 }
 
-fn add(a: &[u32], b: &[u32]) -> Vec<u32> {
-    let n = a.len().max(b.len());
-    (0..n)
-        .map(|i| a.get(i).copied().unwrap_or(0) + b.get(i).copied().unwrap_or(0))
-        .collect()
+/// Adds the counts of `h` to `to`.
+fn add(to: &mut Vec<u32>, h: &[u32]) {
+    to.resize(to.len().max(h.len()), 0);
+    for (t, &c) in to.iter_mut().zip(h) {
+        *t += c;
+    }
 }
 
 /// Groups contexts with similar statistics: returns the cluster of each
@@ -151,10 +156,25 @@ fn cluster(hists: &[Vec<u32>]) -> (Vec<u8>, Vec<Vec<u32>>) {
     }
     // Seeds, farthest first: each next seed is the histogram that would
     // cost the most to merge into the nearest seed so far.
-    let small: Vec<f64> = (0..4096u32)
+    let count: u64 = hists.iter().flatten().map(|&c| c as u64).sum();
+    // A table for the counts that come up most, longer where there is more
+    // to count.
+    let most = (count / 64).clamp(1 << 12, 1 << 14).min(count);
+    let small: Vec<f64> = (0..=most as u32)
         .map(|n| n as f64 * log2(n.max(1) as f64))
         .collect();
-    let own: Vec<Sums> = hists.iter().map(|h| Sums::new(h, &small)).collect();
+    let alphabet = hists.iter().map(Vec::len).max().unwrap_or(0);
+    let sums = |h: &[u32]| Sums::new(h, alphabet, &small);
+    // Each context's total and cost.
+    let own: Vec<(u32, f64)> = hists
+        .iter()
+        .map(|h| {
+            let total = h.iter().sum();
+            let used = h.iter().filter(|&&c| c > 0).count() as u32;
+            let sum = h.iter().map(|&c| n_log_n(c, &small)).sum();
+            (total, Sums::cost(total, used, sum, &small))
+        })
+        .collect();
     // The symbols each context uses, with their counts.
     let sparse: Vec<Vec<(u16, u32)>> = hists
         .iter()
@@ -167,18 +187,15 @@ fn cluster(hists: &[Vec<u32>]) -> (Vec<u8>, Vec<Vec<u32>>) {
         })
         .collect();
     // What merging context i into the histogram c costs over keeping both.
-    let merge_cost = |i: usize, c: &[u32], cs: &Sums| {
+    let merge_cost = |i: usize, cs: &Sums| {
         let (mut sum, mut used) = (cs.sum, cs.used);
         for &(s, n) in &sparse[i] {
-            match c.get(s as usize) {
-                Some(&m) if m > 0 => sum += n_log_n(m + n, &small) - cs.each[s as usize],
-                _ => {
-                    sum += own[i].each[s as usize];
-                    used += 1;
-                }
-            }
+            // (A symbol the histogram does not have adds its own.)
+            let (m, had) = cs.each[s as usize];
+            sum += n_log_n(m + n, &small) - had;
+            used += (m == 0) as u32;
         }
-        Sums::cost(own[i].total + cs.total, used, sum, &small) - cs.cost - own[i].cost
+        Sums::cost(own[i].0 + cs.total, used, sum, &small) - cs.cost - own[i].1
     };
     let mut seeds: Vec<usize> = vec![
         *used
@@ -186,10 +203,11 @@ fn cluster(hists: &[Vec<u32>]) -> (Vec<u8>, Vec<Vec<u32>>) {
             .max_by_key(|&&i| hists[i].iter().map(|&c| c as u64).sum::<u64>())
             .unwrap(),
     ];
-    let mut dist: Vec<f64> = used
-        .iter()
-        .map(|&i| merge_cost(i, &hists[seeds[0]], &own[seeds[0]]))
-        .collect();
+    // What merging each context into its nearest seed costs, and which one
+    // that is (the first of equals).
+    let first = sums(&hists[seeds[0]]);
+    let mut dist: Vec<f64> = used.iter().map(|&i| merge_cost(i, &first)).collect();
+    let mut nearest = vec![0usize; used.len()];
     while seeds.len() < MAX_CLUSTERS.min(used.len()) {
         let (k, &d) = dist
             .iter()
@@ -201,30 +219,36 @@ fn cluster(hists: &[Vec<u32>]) -> (Vec<u8>, Vec<Vec<u32>>) {
             break;
         }
         let s = used[k];
-        seeds.push(s);
+        let seed = sums(&hists[s]);
         for (j, &i) in used.iter().enumerate() {
-            dist[j] = dist[j].min(merge_cost(i, &hists[s], &own[s]));
-        }
-    }
-    // Assign each context to its cheapest cluster, then refine once.
-    let mut centers: Vec<Vec<u32>> = seeds.iter().map(|&s| hists[s].clone()).collect();
-    for _ in 0..2 {
-        let mut next: Vec<Vec<u32>> = vec![Vec::new(); centers.len()];
-        let center: Vec<Sums> = centers.iter().map(|c| Sums::new(c, &small)).collect();
-        for &i in &used {
-            let mut best = 0;
-            let mut least = f64::INFINITY;
-            for (a, c) in centers.iter().enumerate() {
-                let m = merge_cost(i, c, &center[a]);
-                if m < least {
-                    (best, least) = (a, m);
-                }
+            let d = merge_cost(i, &seed);
+            if d < dist[j] {
+                (dist[j], nearest[j]) = (d, seeds.len());
             }
-            map[i] = best as u8;
-            next[best] = add(&next[best], &hists[i]);
         }
-        centers = next;
+        seeds.push(s);
     }
+    // The histograms of the contexts nearest to each seed, then those of
+    // the contexts cheapest to merge into each of these.
+    let sum_of = |nearest: &[usize]| {
+        let mut sums: Vec<Vec<u32>> = vec![Vec::new(); seeds.len()];
+        for (&i, &to) in used.iter().zip(nearest) {
+            add(&mut sums[to], &hists[i]);
+        }
+        sums
+    };
+    let centers: Vec<Sums> = sum_of(&nearest).iter().map(|c| sums(c)).collect();
+    for (&i, to) in used.iter().zip(&mut nearest) {
+        let mut least = f64::INFINITY;
+        for (a, c) in centers.iter().enumerate() {
+            let m = merge_cost(i, c);
+            if m < least {
+                (*to, least) = (a, m);
+            }
+        }
+        map[i] = *to as u8;
+    }
+    let centers = sum_of(&nearest);
     // Drop empty clusters and renumber.
     let mut renum = vec![u8::MAX; centers.len()];
     let mut out = Vec::new();
