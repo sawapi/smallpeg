@@ -5,6 +5,18 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+- `Encoder` makes smaller files at equal quality with its default tables:
+  on images not used to choose them, 1.5% (DSSIM) to 8% (SSIMULACRA2) for
+  photographs at 4:2:0, with butteraugli unchanged, and 5 to 8% for
+  rendered documents. Smooth gradients show less banding and come out up
+  to about a quarter larger, a few hundred bytes. A quality number keeps
+  about the same meaning: up to 90, photographs come out within a few
+  percent of the size before and documents a little better; above that,
+  files are 3 to 20% larger, and better. The `Photo` tables for luma and
+  chroma now differ, for RGB, grayscale and CMYK. `AnnexK` output has not
+  changed.
+- `Photo` is now the better preset for documents and scans too; the
+  documentation recommended `AnnexK` for them.
 - **Breaking (Rust):** functions that read a JPEG say why they refuse one.
   They return `Result<_, Error>` instead of `Option<_>`, where `Error` is
   `NotJpeg`, `Damaged`, `Unsupported` or `TooLarge`: `decode_jpeg`,

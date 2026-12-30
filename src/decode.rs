@@ -698,6 +698,7 @@ mod tests {
         // predictions, now of other components, stay in range.)
         let soft: Vec<u8> = test_rgb(400, 400).iter().map(|v| 120 + v / 16).collect();
         let src = crate::Encoder::new(30)
+            .quant_preset(crate::QuantPreset::AnnexK)
             .sampling(Sampling::S444)
             .progressive(false)
             .encode_rgb(&soft, 400, 400);

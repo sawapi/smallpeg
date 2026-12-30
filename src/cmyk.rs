@@ -26,10 +26,7 @@ use crate::dering::Dering;
 use crate::document::encode_document;
 use crate::error::Error;
 use crate::optimize::Limits;
-use crate::quant::scaled_quant_table;
-use crate::{
-    Encoder, HF_BLEND_MAX, QuantPreset, Sampling, ceil_div, compress_luma_table, is_gradient,
-};
+use crate::{Encoder, Sampling, ceil_div};
 
 /// Components deringed by default (bit i = component i): none. Measured
 /// on CMYK images from print-oriented PDFs (photos, line art, banners on
@@ -153,8 +150,6 @@ fn plane_component(
         qt_id,
         gw * gh,
     );
-    // The gradient probe may be any of Y or K; track all (cheap here).
-    c.energy = true;
     let mut px = [0f32; 64];
     for by in 0..gh {
         for bx in 0..gw {
@@ -211,9 +206,7 @@ impl Encoder {
         assert!(width > 0 && height > 0 && width <= 65535 && height <= 65535);
         let (w, h) = (width as usize, height as usize);
         let ycck = adobe == Some(AdobeTransform::Ycck);
-        let (base_l, base_c) = self.base_tables();
-        let qt_luma = scaled_quant_table(base_l, self.quality);
-        let qt_chroma = scaled_quant_table(base_c, self.quality);
+        let [qt_luma, qt_chroma] = self.quant_tables();
 
         let (h2, v2) = match (ycck, self.sampling) {
             (true, Sampling::S420) => (2usize, 2usize),
@@ -264,16 +257,14 @@ impl Encoder {
             })
         });
 
-        let auto_hf = self.table_tweak == (1.0, 0.0) && self.quant == QuantPreset::Photo;
-        let beta_q = HF_BLEND_MAX * ((self.quality as f32 - 60.0) / 30.0).clamp(0.0, 1.0);
         // Clipped-pixel deringing on the channels that carry the page:
         // which end is paper depends on the (uninterpreted) inversion
         // convention, so both ends are free.
         let mask = self.cmyk_dering.unwrap_or(CMYK_DERING_DEFAULT);
-        let build = |qt_l: &[u16; 64]| -> Vec<Component> {
-            let der = self.make_dering(qt_l).map(Dering::both_ends);
+        let comps: Vec<Component> = {
+            let der = self.make_dering(&qt_luma).map(Dering::both_ends);
             let der_for = |i: usize| der.as_ref().filter(|_| mask >> i & 1 == 1);
-            let recip_l = dequant_scale(qt_l);
+            let recip_l = dequant_scale(&qt_luma);
             let recip_c = dequant_scale(&qt_chroma);
             let hv = (h2 as u8, v2 as u8);
             let coded = |i: usize| {
@@ -302,22 +293,6 @@ impl Encoder {
             (0..4).map(coded).collect()
         };
 
-        // The quality-adaptive luma table shape, gated on the
-        // luminance-like channel: Y for YCCK, K for plain CMYK.
-        let probe = if ycck { 0 } else { 3 };
-        let mut qt_used = if auto_hf && beta_q > 0.0 {
-            compress_luma_table(&qt_luma, beta_q)
-        } else {
-            qt_luma
-        };
-        let first = build(&qt_used);
-        let comps = if auto_hf && beta_q > 0.0 && is_gradient(&first[probe]) {
-            drop(first); // not held during the rebuild
-            qt_used = qt_luma;
-            build(&qt_used)
-        } else {
-            first
-        };
         drop(chroma);
 
         let mut markers = self.app_markers();
@@ -332,9 +307,9 @@ impl Encoder {
             });
         }
         let qts: &[[u16; 64]] = if ycck {
-            &[qt_used, qt_chroma]
+            &[qt_luma, qt_chroma]
         } else {
-            &[qt_used]
+            &[qt_luma]
         };
         let order = interleave_order(&comps, mcu_w, mcu_h);
         encode_document(

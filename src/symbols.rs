@@ -843,9 +843,6 @@ mod tests {
             h: 1,
             v: 1,
             qt_id: 0,
-            e_low: 0.0,
-            e_all: 0.0,
-            energy: false,
         };
         let s = sparse_ac(&c);
         // Allocated at exactly the right size (no doubling slack at the

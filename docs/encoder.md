@@ -27,11 +27,12 @@ images often come out smaller as baseline.
 
 ## Quantization presets
 
-- `QuantPreset::Photo` (default): one fine-grained table for luma and
-  chroma, which does better on photographs, smooth gradients and low
-  quality settings.
-- `QuantPreset::AnnexK`: the example tables from the JPEG standard, which
-  do better on documents, scans and noisy content at high quality.
+- `QuantPreset::Photo` (default): tables chosen by measurement, for
+  photographs, documents and scans alike.
+- `QuantPreset::AnnexK`: the example tables from the JPEG standard. In the
+  project's measurements `Photo` was smaller at equal quality on every kind
+  of image: by 4 to 18% on photographs, 10 to 14% on rendered documents and
+  6 to 18% on simulated scans, depending on the metric.
 
 With 4:4:4 sampling and the `Photo` preset, chroma steps are coarsened
 automatically, since full-resolution chroma otherwise spends bits the eye
@@ -75,8 +76,8 @@ time when re-compressing images that were already JPEGs.
 ## How settings were chosen
 
 Encoder settings were chosen by measuring file size at equal quality on
-documents, scans, gradients and photographs, with three metrics: PSNR,
-SSIMULACRA2 and butteraugli. A change was kept only when it reduced size at
+documents, scans, gradients and photographs, with several metrics: PSNR,
+SSIMULACRA2, DSSIM and butteraugli. A change was kept only when it reduced size at
 equal quality without making individual images notably worse.
 
 ## Speed and memory
