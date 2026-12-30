@@ -206,7 +206,8 @@ impl Encoder {
         assert!(width > 0 && height > 0 && width <= 65535 && height <= 65535);
         let (w, h) = (width as usize, height as usize);
         let ycck = adobe == Some(AdobeTransform::Ycck);
-        let [qt_luma, qt_chroma] = self.quant_tables();
+        let [mut qt_luma, qt_chroma] = self.quant_tables();
+        qt_luma[0] = crate::exact_white(qt_luma[0], true);
 
         let (h2, v2) = match (ycck, self.sampling) {
             (true, Sampling::S420) => (2usize, 2usize),

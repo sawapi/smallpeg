@@ -255,7 +255,7 @@ pub(crate) fn encode_document(
     }
     // Optional APP1 (EXIF) / APP2 (ICC) segments, pre-rendered.
     head.extend_from_slice(app_markers);
-    // DQT, each table once: chroma often has the same as luma.
+    // DQT, each table once: chroma can have the same as luma.
     let first = |id: usize| qts.iter().position(|q| *q == qts[id]).unwrap_or(id);
     for (id, qt) in qts.iter().enumerate() {
         if first(id) != id {

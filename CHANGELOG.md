@@ -25,9 +25,11 @@ JPEGs needs small changes; the npm functions work as before.
 - `Encoder` no longer computes images that look like smooth gradients a
   second time, which seldom changed the file. With `AnnexK`, such images
   are 1 to 2% larger at equal quality.
-- White paper stays white: at many qualities up to 50, and with `AnnexK`
-  up to 67, areas of pure white decoded as 254 or a little less. Files at
-  those qualities change by up to about 2% in size.
+- White paper stays white: at many qualities up to about 50, areas of pure
+  white decoded as 254 or a little less, and paper in CMYK files likewise.
+  Files change by up to about 2% in size, with `AnnexK` at some qualities
+  up to 67. At some of these qualities pure black now decodes as 1 instead
+  of 0 in gray and RGB files.
 - `Photo` is now the better preset for documents and scans too; the
   documentation recommended `AnnexK` for them.
 - **Breaking (Rust):** functions that read a JPEG say why they refuse one.
