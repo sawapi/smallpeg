@@ -247,7 +247,8 @@ const DEADZONE_CAP: f32 = 2.0;
 /// The coarsest DC step up to `step` with which flat white (DC 1016) decodes
 /// as 255, not 254 or less: paper keeps its color. All blocks share the
 /// step, so white around text stays the same white. At qualities up to 47
-/// (`Photo`) or 67 (`AnnexK`) this can make the DC step finer.
+/// (`Photo`) or 67 (`AnnexK`) this can make the DC step finer, with
+/// `both_ends` up to 52 or 70.
 ///
 /// With `both_ends`, flat 0 (DC -1024) decodes as 0 too. CMYK needs that, as
 /// its paper can be at either end. Elsewhere 0 may come out as 1: nobody
