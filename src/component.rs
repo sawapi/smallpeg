@@ -3,13 +3,17 @@
 use crate::COEF_MAX;
 use crate::dct::fdct8x8;
 use crate::quant::ZIGZAG;
+use crate::symbols::for_each_ac_symbol;
 
 pub(crate) struct Component {
     /// Quantized coefficients per block, already in zigzag order.
     pub(crate) blocks: Vec<[i16; 64]>,
-    /// Pre-rounding coefficients (DCT value / quant step), zigzag order.
-    /// Kept so trellis quantization can price alternative roundings.
-    pub(crate) raw: Vec<[f32; 64]>,
+    /// The coefficients before rounding, one per block, until the trellis
+    /// turns them into `blocks`. Empty before and after.
+    pub(crate) raw: Vec<RawBlock>,
+    /// AC symbols of `raw`, plainly rounded: what the trellis estimates the
+    /// cost of symbols from.
+    pub(crate) ac_freq: [u32; 256],
     /// 0 = luma tables, 1 = chroma tables.
     pub(crate) table_class: usize,
     /// Width of the (MCU-padded) block grid `blocks` is stored in.
@@ -35,8 +39,9 @@ impl Component {
         nblocks: usize,
     ) -> Component {
         Component {
-            blocks: Vec::with_capacity(nblocks),
+            blocks: Vec::new(),
             raw: Vec::with_capacity(nblocks),
+            ac_freq: [0; 256],
             table_class: if qt_id == 0 { 0 } else { 1 },
             bw,
             aw,
@@ -47,14 +52,75 @@ impl Component {
         }
     }
 
-    /// DCT + quantize one level-shifted 8x8 block and append it.
+    /// DCT one level-shifted 8x8 block and append it.
     pub(crate) fn push_block(&mut self, px: &mut [f32; 64], recip: &[f32; 64]) {
-        let mut zz = [0i16; 64];
-        let mut t = [0f32; 64];
-        dct_quant(px, recip, &mut zz, &mut t);
-        self.blocks.push(zz);
-        self.raw.push(t);
+        self.raw.push(dct_block(px, recip, &mut self.ac_freq));
     }
+}
+
+/// Coefficients before rounding (DCT value / quant step) in zigzag order, so
+/// that the trellis can price alternative roundings. Each `f32` is kept as
+/// two halves: that way the final coefficients, which take half the room,
+/// can go into the same memory (`quantize`).
+pub(crate) type RawBlock = [[i16; 64]; 2];
+
+fn pack(t: &[f32; 64]) -> RawBlock {
+    let mut raw = [[0; 64]; 2];
+    for (d, v) in raw
+        .as_flattened_mut()
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(t)
+    {
+        let bits = v.to_bits();
+        *d = [bits as i16, (bits >> 16) as i16];
+    }
+    raw
+}
+
+#[inline]
+pub(crate) fn unpack(raw: &RawBlock) -> [f32; 64] {
+    let halves = raw.as_flattened().as_chunks::<2>().0;
+    std::array::from_fn(|i| {
+        let [lo, hi] = halves[i];
+        f32::from_bits(lo as u16 as u32 | (hi as u16 as u32) << 16)
+    })
+}
+
+/// The DC value of a block.
+#[inline]
+pub(crate) fn raw_dc(raw: &RawBlock) -> f32 {
+    f32::from_bits(raw[0][0] as u16 as u32 | (raw[0][1] as u16 as u32) << 16)
+}
+
+/// Turns `raw` into the final blocks with `f(index, coefficients)`, on up to
+/// `threads` threads. The blocks go into the memory `raw` has, whose other
+/// half is then freed: both at once would be the encoder's peak.
+pub(crate) fn quantize(
+    raw: Vec<RawBlock>,
+    threads: usize,
+    f: impl Fn(usize, &[f32; 64]) -> [i16; 64] + Sync,
+) -> Vec<[i16; 64]> {
+    let n = raw.len();
+    // Blocks are independent, so chunks of them on separate threads give the
+    // same in any interleaving. Each chunk fills its first half.
+    let chunk = n.div_ceil(threads).max(1);
+    let mut blocks = raw.into_flattened();
+    let chunks = blocks.chunks_mut(2 * chunk).enumerate();
+    crate::parallel::for_each(chunks, |(t, slots)| {
+        for i in 0..slots.len() / 2 {
+            let raw = unpack(&[slots[2 * i], slots[2 * i + 1]]);
+            slots[i] = f(t * chunk + i, &raw);
+        }
+    });
+    for start in (chunk..n).step_by(chunk) {
+        let end = (start + chunk).min(n);
+        blocks.copy_within(2 * start..start + end, start);
+    }
+    blocks.truncate(n);
+    blocks.shrink_to_fit();
+    blocks
 }
 
 /// `f32::round`, inline: on WebAssembly the standard one is a function call.
@@ -74,15 +140,16 @@ pub(crate) fn ac_activity(raw: &[f32; 64], qt: &[u16; 64]) -> f32 {
     a
 }
 
-/// DCT + quantize one level-shifted 8x8 block into `zz` (quantized) and `t`
-/// (pre-rounding), both in zigzag order.
-pub(crate) fn dct_quant(
+/// DCT one level-shifted 8x8 block, and count the AC symbols it has when
+/// plainly rounded.
+pub(crate) fn dct_block(
     px: &mut [f32; 64],
     recip: &[f32; 64],
-    zz: &mut [i16; 64],
-    t: &mut [f32; 64],
-) {
+    ac_freq: &mut [u32; 256],
+) -> RawBlock {
     fdct8x8(px);
+    let mut t = [0f32; 64];
+    let mut zz = [0i16; 64];
     for i in 0..64 {
         // Baseline 8-bit JPEG codes AC magnitudes up to 1023 (size 10)
         // and DC values in [-1024, 1023]. 8-bit samples stay inside
@@ -92,6 +159,8 @@ pub(crate) fn dct_quant(
         t[i] = (px[ZIGZAG[i]] * recip[ZIGZAG[i]]).clamp(-COEF_MAX, COEF_MAX);
         zz[i] = round(t[i]) as i16;
     }
+    for_each_ac_symbol(&zz, |sym, _, _| ac_freq[sym as usize] += 1);
+    pack(&t)
 }
 
 /// Block emission order for an interleaved scan: per MCU, each component's
@@ -145,6 +214,25 @@ pub(crate) fn flatten_padding(comps: &mut [Component], order: &[(usize, usize)])
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn quantize_keeps_every_block_in_place() {
+        for n in [0usize, 1, 2, 5, 16, 33] {
+            let of = |i: usize| std::array::from_fn(|k| (i * 64 + k) as f32 * -0.37);
+            let raw: Vec<RawBlock> = (0..n).map(|i| pack(&of(i))).collect();
+            assert!(raw.iter().enumerate().all(|(i, r)| raw_dc(r) == of(i)[0]));
+            for threads in [1, 2, 3, 7, 40] {
+                let blocks = quantize(raw.clone(), threads, |i, t| {
+                    assert_eq!(*t, of(i));
+                    t.map(|v| v as i16)
+                });
+                let want: Vec<[i16; 64]> = (0..n).map(|i| of(i).map(|v| v as i16)).collect();
+                assert_eq!(blocks, want, "{n} blocks, {threads} threads");
+            }
+        }
+    }
+
     #[test]
     fn round_is_the_standard_one() {
         // Every float near a half or a whole number, and a sample of all.

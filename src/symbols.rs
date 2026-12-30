@@ -122,26 +122,32 @@ fn for_each_symbol_from(
         let s = category(diff);
         f(dc_tbl, s, s, amplitude(diff, s));
 
-        // Visit nonzero AC positions only: a bitmask built branch-free,
-        // then walked with trailing_zeros (most blocks are sparse).
-        let mut nz = nonzero_mask(blk) & !1;
-        let mut next = 1u32; // first position not yet coded
-        while nz != 0 {
-            let k = nz.trailing_zeros();
-            nz &= nz - 1;
-            let mut run = (k - next) as u8;
-            while run > 15 {
-                f(ac_tbl, 0xF0, 0, 0); // ZRL
-                run -= 16;
-            }
-            let v = blk[k as usize] as i32;
-            let s = category(v);
-            f(ac_tbl, (run << 4) | s, s, amplitude(v, s));
-            next = k + 1;
+        for_each_ac_symbol(blk, |sym, n, bits| f(ac_tbl, sym, n, bits));
+    }
+}
+
+/// The AC symbols of one block of a baseline scan: `f(symbol, nbits, bits)`.
+#[inline]
+pub(crate) fn for_each_ac_symbol(blk: &[i16; 64], mut f: impl FnMut(u8, u8, u16)) {
+    // Visit nonzero AC positions only: a bitmask built branch-free,
+    // then walked with trailing_zeros (most blocks are sparse).
+    let mut nz = nonzero_mask(blk) & !1;
+    let mut next = 1u32; // first position not yet coded
+    while nz != 0 {
+        let k = nz.trailing_zeros();
+        nz &= nz - 1;
+        let mut run = (k - next) as u8;
+        while run > 15 {
+            f(0xF0, 0, 0); // ZRL
+            run -= 16;
         }
-        if next < 64 {
-            f(ac_tbl, 0x00, 0, 0); // EOB
-        }
+        let v = blk[k as usize] as i32;
+        let s = category(v);
+        f((run << 4) | s, s, amplitude(v, s));
+        next = k + 1;
+    }
+    if next < 64 {
+        f(0x00, 0, 0); // EOB
     }
 }
 
@@ -883,6 +889,7 @@ mod tests {
         let c = Component {
             blocks,
             raw: Vec::new(),
+            ac_freq: [0; 256],
             table_class: 0,
             bw,
             aw,

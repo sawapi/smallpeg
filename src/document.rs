@@ -1,7 +1,7 @@
 //! Assembling a complete JPEG from quantized components: trellis
 //! passes, then the baseline and progressive candidates.
 
-use crate::component::{Component, flatten_padding};
+use crate::component::{Component, flatten_padding, quantize, raw_dc, round, unpack};
 use crate::huffman::{BitWriter, HuffTable, build_huff_table, emit_dht};
 use crate::math::{exp, ln, pow};
 use crate::progressive::encode_progressive_scans;
@@ -26,7 +26,7 @@ pub(crate) fn encode_document(
     jfif: bool,
     threads: usize,
 ) -> Vec<u8> {
-    let blocks = comps.iter().map(|c| c.blocks.len()).sum();
+    let blocks = comps.iter().map(|c| c.raw.len()).sum();
     let threads = crate::parallel::threads(threads, blocks);
     // Trellis distortion weights per quant table (zigzag order); gamma 0
     // leaves every weight at exactly 1.0, i.e. plain step units.
@@ -45,7 +45,25 @@ pub(crate) fn encode_document(
         .collect();
     // Pass 1: symbol statistics from plain rounding.
     let n_tables = comps.iter().map(|c| c.table_class).max().unwrap_or(0) * 2 + 2;
-    let (freqs, _) = symbol_stats(&comps, order, n_tables, threads);
+    let mut freqs = vec![[0u32; 256]; n_tables];
+    for c in &comps {
+        for (sum, n) in freqs[c.table_class * 2 + 1].iter_mut().zip(&c.ac_freq) {
+            *sum += n;
+        }
+    }
+    // The DC values in coding order. They are read here, before the trellis
+    // for the AC values reuses the memory they are in.
+    let mut dcs: Vec<Vec<f32>> = comps
+        .iter()
+        .map(|c| Vec::with_capacity(c.raw.len()))
+        .collect();
+    for &(ci, bi) in order {
+        let c = &comps[ci];
+        let dc = raw_dc(&c.raw[bi]);
+        let prev = dcs[ci].last().map_or(0, |v| round(*v) as i32);
+        freqs[c.table_class * 2][category(round(dc) as i32 - prev) as usize] += 1;
+        dcs[ci].push(dc);
+    }
 
     // Trellis pass: re-decide every AC coefficient against rate estimates
     // derived from pass 1, then redo the statistics for the final tables.
@@ -66,7 +84,7 @@ pub(crate) fn encode_document(
             let mut logs = vec![0f32; c.raw.len()];
             let mut sum = 0f64;
             for (bi, raw) in c.raw.iter().enumerate() {
-                let a = crate::component::ac_activity(raw, qt);
+                let a = crate::component::ac_activity(&unpack(raw), qt);
                 logs[bi] = ln(a + 1.0);
                 sum += logs[bi] as f64;
             }
@@ -86,11 +104,11 @@ pub(crate) fn encode_document(
                 return Vec::new();
             }
             let qt = &qts[c.qt_id as usize];
-            let n = c.blocks.len();
+            let n = c.raw.len();
             let bh = n / c.bw;
             let mut var = vec![0f32; n];
             for (bi, raw) in c.raw.iter().enumerate() {
-                let a = crate::component::ac_activity(raw, qt);
+                let a = crate::component::ac_activity(&unpack(raw), qt);
                 var[bi] = a / 64.0;
             }
             let mut m = vec![aq_boost; n];
@@ -137,24 +155,15 @@ pub(crate) fn encode_document(
                 1.0
             };
         let m = &mults[ci];
-        // Blocks are independent, so chunks of them on separate threads
-        // produce byte-identical output in any interleaving.
-        let chunk = c.blocks.len().div_ceil(threads).max(1);
-        let (raw, aqm) = (&c.raw, &aq_mults[ci]);
-        let chunks = c
-            .blocks
-            .chunks_mut(chunk)
-            .zip(raw.chunks(chunk))
-            .enumerate();
-        crate::parallel::for_each(chunks, |(t, (bch, rch))| {
-            let base = t * chunk;
-            for (i, (blk, rw)) in bch.iter_mut().zip(rch).enumerate() {
-                let mut lb = if m.is_empty() { lam } else { lam * m[base + i] };
-                if !aqm.is_empty() {
-                    lb *= aqm[base + i];
-                }
-                trellis_ac(rw, blk, bits, lb, wt);
+        let aqm = &aq_mults[ci];
+        c.blocks = quantize(std::mem::take(&mut c.raw), threads, |bi, raw| {
+            let mut lb = if m.is_empty() { lam } else { lam * m[bi] };
+            if !aqm.is_empty() {
+                lb *= aqm[bi];
             }
+            let mut blk = [0; 64];
+            trellis_ac(raw, &mut blk, bits, lb, wt);
+            blk
         });
     }
 
@@ -187,7 +196,7 @@ pub(crate) fn encode_document(
                 let sct = category(cur - prev);
                 bits[sct as usize] + sct as f32
             };
-            let t0: Vec<f32> = chain.iter().map(|&bi| comps[ci].raw[bi][0]).collect();
+            let t0 = &dcs[ci];
             let r0: Vec<i32> = t0.iter().map(|t| t.round() as i32).collect();
             // MCU padding blocks are invisible; their distortion is free.
             let vis: Vec<bool> = chain
@@ -235,13 +244,9 @@ pub(crate) fn encode_document(
         }
     }
 
-    flatten_padding(&mut comps, order);
+    drop(dcs);
 
-    // The trellis outcome is final; the pre-rounding coefficients are no
-    // longer needed, so free them before the entropy stages run.
-    for c in comps.iter_mut() {
-        c.raw = Vec::new();
-    }
+    flatten_padding(&mut comps, order);
 
     // Headers common to both modes, up to (not including) the SOF marker.
     let mut head = Vec::new();
