@@ -2,6 +2,7 @@
 //! codestream.
 
 use crate::error::Error;
+use crate::math::log2;
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -10,7 +11,7 @@ use super::bits::{Bits, ceil_log2, pack_signed};
 use super::entropy::{Tokens, hybrid, write_context_map, write_histograms, write_histograms_of};
 use super::icc::write_icc;
 use super::modular::{
-    Node, PRED_GRADIENT, PRED_WEIGHTED, PRED_ZERO, PROP_STREAM, PROP_WP, Tree, dc_tree, hist_cost,
+    Node, PRED_GRADIENT, PRED_WEIGHTED, PRED_ZERO, PROP_STREAM, PROP_WP, Tree, dc_tree,
     modular_header, split, stream_tokens,
 };
 use crate::optimize::Parsed;
@@ -150,10 +151,16 @@ impl AcToken {
 /// by place and local context, `place * LOCAL + local`.
 fn choose_block_ctx(hist: &[[u32; 64]], f: usize) -> [usize; 3] {
     let used: Vec<bool> = hist.iter().map(|h| h.iter().any(|&c| c > 0)).collect();
+    // The bits of a context's symbols, and a third of what its own code
+    // would take to describe: contexts that are alike share one later.
     let cost = |h: &[u32; 64]| {
-        let mut wide = [0u32; 128];
-        wide[..64].copy_from_slice(h);
-        hist_cost(&wide)
+        let n: u32 = h.iter().sum();
+        if n == 0 {
+            return 0.0;
+        }
+        h.iter().filter(|&&c| c > 0).fold(8.0, |bits, &c| {
+            bits + c as f64 * log2(n as f64 / c as f64) + 2.0
+        })
     };
     let ks: Vec<usize> = [1, 2, 4, 8].into_iter().filter(|&k| k <= f).collect();
     // costs[JPEG XL channel][index into ks]

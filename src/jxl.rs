@@ -342,6 +342,8 @@ mod tests {
                 0xa9000c03ce7bcdc2u64,
             ),
             ("lagoon.jpg", 0x5b645645dc391a64, 0x30f9e0ba04783fe0),
+            // One whose blocks split into several contexts by their DC.
+            ("autumn-leaves.jpg", 0x49d52b25270f46d6, 0x666e313de2038bd8),
         ] {
             // The samples are not in the published crate, which has no
             // such directory; where it is, they have to be in it.

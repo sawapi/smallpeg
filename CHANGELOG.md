@@ -11,9 +11,11 @@ entries before it record development that preceded publication.
 - The `smallpeg` command writes a JPEG XL file when the output's name ends
   in `.jxl`. It used to put a JPEG under that name, as it did for `.png`,
   `.webp` and other image formats it does not write; those are refused now.
-- Converting to JPEG XL takes about 9 to 13% less time in native builds
-  and 5 to 17% less in WebAssembly, on the images measured. The files are
+- JPEG XL files of documents and photographs are up to 2.6% smaller, 0.1 to
+  0.8% on average for the kinds of images measured; most small images stay
   the same.
+- Converting to JPEG XL takes about 9 to 13% less time in native builds
+  and 5 to 17% less in WebAssembly, on the images measured.
 - With the `parallel` feature, `jpeg_to_jxl` uses several threads. On one
   machine an 8-megapixel photo took 71 ms with four threads and 151 ms with
   one, a page of text 7.8 and 13 ms. The files are the same.

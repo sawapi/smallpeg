@@ -302,7 +302,7 @@ pub(super) fn stream_tokens(
 
 /// Estimated bits to code `h` with its own histogram, the histogram
 /// itself included.
-pub(super) fn hist_cost(h: &[u32; 128]) -> f64 {
+fn hist_cost(h: &[u32; 128]) -> f64 {
     let n: u32 = h.iter().sum();
     if n == 0 {
         return 0.0;
