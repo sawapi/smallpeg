@@ -177,10 +177,20 @@ if let Ok(out) = smallpeg::jpeg_to_jxl(&jpeg) {
 }
 ```
 
-CMYK and RGB-coded JPEGs are not converted (`Error::Unsupported`). The feature is
-outside the crate's compatibility promise: the functions and their output
-may change in any release. From JavaScript it is `smallpeg/jxl`
-([npm-api.md](npm-api.md#experimental-jpeg-xl)).
+Not converted:
+
+- CMYK and RGB-coded JPEGs, and 4:1:1 and other chroma subsampling than
+  4:4:4, 4:2:2, 4:4:0 and 4:2:0 (`Error::Unsupported`)
+- kinds of JPEG the rest of the crate does not read either, such as
+  arithmetic-coded and lossless ones (`Error::Unsupported`)
+- a quantization table with a zero in it, which JPEG XL has no way to
+  store (`Error::Damaged`)
+- over 100 megapixels or 128 scans, unless `JxlOptions::limits` allows
+  more (`Error::TooLarge`)
+
+The feature is outside the crate's compatibility promise: the functions
+and their output may change in any release. From JavaScript it is
+`smallpeg/jxl` ([npm-api.md](npm-api.md#experimental-jpeg-xl)).
 
 ## Threads
 

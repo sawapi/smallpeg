@@ -1,20 +1,20 @@
-// Worker entry point for `smallpeg/jxl` (browsers and bundlers): `toJxl`
-// run in a Web Worker, which loads that entry point's wasm, not the main
+// Worker entry point for `smallpeg/jxl` (browsers and bundlers): its
+// functions run in a Web Worker, which loads that entry point's wasm, not the main
 // one. Experimental like the function.
 
 import type { JxlApi } from "./jxl-core.mjs";
 import { type InWorker, jxlArgs, jxlNames } from "./protocol.mjs";
 import { startWorker, type WorkerOptions } from "./worker-start.mjs";
 
-export type { Bytes, JxlOptions, JxlOutput } from "./jxl-core.mjs";
+export type { Bytes, JxlOptions, JxlOutput, Reason } from "./jxl-core.mjs";
 export type { WorkerOptions } from "./worker-start.mjs";
 
-/** `toJxl` run in a worker, with the worker's `ready` and `terminate`. */
+/** `toJxl` and `whyNot` run in a worker, with the worker's `ready` and `terminate`. */
 export type JxlWorkerApi = InWorker<JxlApi>;
 
 /**
- * Start a Web Worker that runs `toJxl`, and return it as a function that
- * takes the same arguments and returns a promise. The worker loads the
+ * Start a Web Worker that runs `toJxl` and `whyNot`, and return them as
+ * functions that take the same arguments and return a promise. The worker loads the
  * wasm of `smallpeg/jxl` by itself; there is no `init` to call. A
  * conversion takes long enough, and enough memory, that a page does well
  * to keep it off its own thread; a worker that fails can also be replaced,

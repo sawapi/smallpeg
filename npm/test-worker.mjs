@@ -337,12 +337,14 @@ export async function testJxlWorker(jxlWeb, web) {
   const jpeg = web.encode({ data: new Uint8Array(40 * 30 * 3).map((_, i) => i * 5), width: 40, height: 30 });
 
   const w = pair();
-  assert.deepEqual(Object.keys(w.api).sort(), ["ready", "terminate", "toJxl"]);
+  assert.deepEqual(Object.keys(w.api).sort(), ["ready", "terminate", "toJxl", "whyNot"]);
   await w.api.ready;
   // Same results as calling the browser build directly; the JPEG is copied.
   assert.deepEqual(await w.api.toJxl(jpeg), jxlWeb.toJxl(jpeg));
   assert.deepEqual(await w.api.toJxl(jpeg, { reconstruction: false }), jxlWeb.toJxl(jpeg, { reconstruction: false }));
   assert.equal(await w.api.toJxl(new Uint8Array([1, 2, 3])), undefined);
+  assert.equal(await w.api.whyNot(new Uint8Array([1, 2, 3]), "toJxl"), "not-jpeg");
+  assert.equal(await w.api.whyNot(jpeg, "toJxl"), undefined);
   assert.ok(jpeg.byteLength > 0, "the caller's buffer is not detached");
   await assert.rejects(w.api.toJxl(jpeg, { reconstruction: 1 }), (e) => {
     assert.equal(`${e.name}: ${e.message}`, message(() => jxlWeb.toJxl(jpeg, { reconstruction: 1 })));
@@ -355,6 +357,7 @@ export async function testJxlWorker(jxlWeb, web) {
     const huge = new Uint8Array(MAX_JXL_INPUT + 1);
     huge.set(jpeg);
     assert.equal(await w.api.toJxl(huge), undefined);
+    assert.equal(await w.api.whyNot(huge, "toJxl"), "too-large");
     for (const bad of [{ reconstruction: 1 }, []]) {
       await assert.rejects(w.api.toJxl(huge, bad), (e) => {
         assert.equal(`${e.name}: ${e.message}`, message(() => jxlWeb.toJxl(huge, bad)));

@@ -2,9 +2,9 @@
 // module of their own. Experimental: it may change in any release.
 
 import type { MAX_JXL_INPUT } from "./protocol.mjs";
-import { type Bytes, jpegBytes, opts, owned, show } from "./core.mjs";
+import { type Bytes, jpegBytes, opts, owned, REASONS, type Reason, show } from "./core.mjs";
 
-export type { Bytes };
+export type { Bytes, Reason };
 
 /** Options for `toJxl`. */
 export interface JxlOptions {
@@ -38,6 +38,7 @@ interface GlueJxl {
 // Property (not method) syntax, so parameters are compared strictly.
 export interface JxlBindings {
   to_jxl: (jpeg: Uint8Array, reconstruction: boolean) => GlueJxl | undefined;
+  why_not: (jpeg: Uint8Array) => number;
 }
 
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
@@ -53,6 +54,7 @@ export type JxlParamsMatch<G extends Pick<JxlBindings, keyof JxlBindings>> = {
 /** The functions both entry points export. */
 export interface JxlApi {
   toJxl(jpeg: Uint8Array, options?: JxlOptions): JxlOutput | undefined;
+  whyNot(jpeg: Uint8Array, fn: "toJxl"): Reason | undefined;
 }
 
 /**
@@ -89,5 +91,12 @@ export function makeJxlApi(glue: JxlBindings, ensureReady: () => void = () => {}
     return result;
   }
 
-  return { toJxl };
+  function whyNot(jpeg: Uint8Array, fn: "toJxl"): Reason | undefined {
+    ensureReady();
+    const input = jpegBytes(jpeg);
+    if (fn !== "toJxl") throw new TypeError(`smallpeg: the function must be "toJxl", got ${show(fn)}`);
+    return input.length > MAX_JPEG_BYTES ? "too-large" : REASONS[glue.why_not(input)];
+  }
+
+  return { toJxl, whyNot };
 }

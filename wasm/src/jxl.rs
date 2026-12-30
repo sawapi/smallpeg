@@ -29,14 +29,22 @@ impl Jxl {
 /// `reconstruction` includes what rebuilds the JPEG file.
 #[wasm_bindgen]
 pub fn to_jxl(jpeg: &[u8], reconstruction: bool) -> Option<Jxl> {
+    convert(jpeg, reconstruction).ok().map(|out| Jxl {
+        data: out.data,
+        reconstruction: out.reconstruction,
+    })
+}
+
+/// Why `to_jxl` refuses a file (see `reason`), or 0 if it takes it.
+#[wasm_bindgen]
+pub fn why_not(jpeg: &[u8]) -> u8 {
+    crate::reason(convert(jpeg, true).err())
+}
+
+fn convert(jpeg: &[u8], reconstruction: bool) -> Result<smallpeg::JxlOutput, smallpeg::Error> {
     // The default limit of 100 megapixels stands: the worst case measured
     // at that size (noise at quality 100 and full chroma) takes about
     // 1.5 GB of the 4 GB a WebAssembly module can address.
     let options = smallpeg::JxlOptions::default().reconstruction(reconstruction);
     smallpeg::jpeg_to_jxl_with(jpeg, &options)
-        .ok()
-        .map(|out| Jxl {
-            data: out.data,
-            reconstruction: out.reconstruction,
-        })
 }

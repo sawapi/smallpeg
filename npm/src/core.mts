@@ -179,7 +179,7 @@ export type ParamsMatch<G extends Pick<Bindings, keyof Bindings>> = {
 
 // The place of each is what the wasm's `why_not` takes and returns.
 const REFUSABLE = ["optimize", "upright", "stripMetadata", "info", "decode"] as const;
-const REASONS = [undefined, "not-jpeg", "damaged", "unsupported", "too-large"] as const;
+export const REASONS = [undefined, "not-jpeg", "damaged", "unsupported", "too-large"] as const;
 
 /** The functions `whyNot` can be asked about. */
 export type Refusable = (typeof REFUSABLE)[number];
