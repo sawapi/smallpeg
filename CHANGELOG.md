@@ -26,12 +26,13 @@ a JPEG under another format's name.
   one, a page of text 7.5 and 13 ms. The files are the same.
   `JxlOptions::threads` sets the number, as `Encoder::threads` does; with 1
   it starts none.
-- Lossless optimization takes 6 to 10% less time for most images measured,
-  and 11 to 19% less in WebAssembly. The files are the same.
+- Lossless optimization takes 10 to 13% less time for most images measured,
+  and 12 to 22% less in WebAssembly. The files are the same.
 - Encoding takes about a third less memory for photographs: 6.5 bytes per
   pixel instead of 9.8, and 13 instead of 19.6 at 4:4:4. In WebAssembly a
-  12-megapixel photo takes 78 MB instead of 117. Noise at the highest
-  qualities takes about as much as before.
+  12-megapixel photo takes 78 MB instead of 117. Noise takes
+  about as much as before, or in WebAssembly up to 20% more if gray. Small
+  or nearly empty images take a few percent more time to encode.
 - The `smallpeg` command writes a JPEG XL file when the output's name ends
   in `.jxl`. It used to put a JPEG under that name, as it did for `.png`,
   `.webp` and the like; the names of other common image formats are refused

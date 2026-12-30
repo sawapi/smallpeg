@@ -158,6 +158,7 @@ try {
   fails(/65535 x 65535 is over the limit/, "huge.jpg", "-o", "no.jxl");
   fails(/ENOENT/, "missing.jpg", "-o", "no.jpg");
   fails(/^smallpeg: nowhere\/no\.jpg: there is no folder nowhere$/m, "in.jpg", "-o", "nowhere/no.jpg");
+  fails(/^smallpeg: new\.jpg\/: cannot be written \(\w+\)$/m, "in.jpg", "-o", "new.jpg/");
   works("in.jpg", "-o", "q.jpg", "-q", "50");
   works("in.jpg", "-o", "quality.jpg", "--quality=50");
   assert.ok(readFileSync(at("q.jpg")).equals(readFileSync(at("quality.jpg"))));

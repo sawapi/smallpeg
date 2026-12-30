@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
-import { chmodSync, lstatSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { parseArgs } from "node:util";
@@ -91,7 +91,7 @@ function writeReplacing(path, data) {
   } catch (e) {
     rmSync(tmp, { force: true });
     // Not the name of the temporary file, which says nothing to anyone.
-    if (e.code === "ENOENT") throw new Failure(`${path}: there is no folder ${dirname(target)}`);
+    if (e.code === "ENOENT" && !existsSync(dirname(target))) throw new Failure(`${path}: there is no folder ${dirname(target)}`);
     if (e.syscall) throw new Failure(`${path}: cannot be written (${e.code})`);
     throw e;
   }
