@@ -17,7 +17,7 @@ copied.
 With any of these the image is encoded again. It is turned upright, and
 keeps its color profile but no other metadata (EXIF, GPS position):
 
-- `--quality <n>`: 1 to 100, default 80.
+- `-q <n>`, `--quality <n>`: 1 to 100, default 80.
 - `--max-width <n>`, `--max-height <n>`: reduce to fit, keeping the aspect
   ratio. Images are never enlarged.
 
@@ -145,7 +145,8 @@ need them.
 
 Remove EXIF (including GPS position), XMP, thumbnails, comments, other
 metadata and anything after the end of the image, without touching the
-image data. Keeps the color profile and orientation.
+image data. Keeps the color profile and the orientation the EXIF gives; one
+that only the XMP has, which some viewers use, is lost.
 Returns `undefined` if the file cannot be parsed.
 
 ## `iccProfile(jpeg)`
@@ -251,9 +252,12 @@ your own buffers, that is about:
 |---|---|---|
 | `decode` | 3 | 37 MB |
 | `optimize` | 6 | 70 MB |
-| `encode`, gray | 7 | 85 MB |
-| `encode` | 12 | 145 MB |
-| `encode` with `fullColor` | 22 | 265 MB |
+| `encode`, gray | 4 | 52 MB |
+| `encode` | 6 | 78 MB |
+| `encode` with `fullColor` | 13 | 155 MB |
+
+`encode` takes more for noisy images at high quality: at most 8, 12 and 24
+bytes, for noise at quality 100.
 
 To give the memory back, run the call in a [worker](#in-a-web-worker) and
 terminate it, or in Node in a process or worker thread of its own.

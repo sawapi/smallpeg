@@ -17,7 +17,7 @@ A - in place of a file is standard input or output (always a JPEG).
 Without options, not a pixel changes and the metadata is kept. With any of
 these the image is encoded again, upright, without its metadata except the
 color profile:
-  --quality <n>      JPEG quality, 1 to 100 (default: 80)
+  -q, --quality <n>  JPEG quality, 1 to 100 (default: 80)
   --max-width <n>    reduce to at most this many pixels wide
   --max-height <n>   reduce to at most this many pixels high
 
@@ -39,7 +39,7 @@ function parse(argv) {
       allowPositionals: true,
       options: {
         output: { type: "string", short: "o" },
-        quality: { type: "string" },
+        quality: { type: "string", short: "q" },
         "max-width": { type: "string" },
         "max-height": { type: "string" },
         help: { type: "boolean", short: "h" },
@@ -90,6 +90,9 @@ function writeReplacing(path, data) {
     renameSync(tmp, target);
   } catch (e) {
     rmSync(tmp, { force: true });
+    // Not the name of the temporary file, which says nothing to anyone.
+    if (e.code === "ENOENT") throw new Failure(`${path}: there is no folder ${dirname(target)}`);
+    if (e.syscall) throw new Failure(`${path}: cannot be written (${e.code})`);
     throw e;
   }
 }

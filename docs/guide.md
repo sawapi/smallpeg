@@ -110,7 +110,8 @@ a progressive input is converted losslessly.
 
 `strip_metadata` removes EXIF (including GPS position), XMP, comments and
 data after the image, without touching the image data. It keeps the ICC
-profile and the orientation. To add metadata to new output, use
+profile and the orientation the EXIF gives; one that only the XMP has, which
+some viewers use, is lost. To add metadata to new output, use
 `Encoder::icc_profile` (`jpeg_icc_profile` reads one from a JPEG) and
 `Encoder::exif`; see [color-profiles.md](color-profiles.md) for why forwarding the profile
 matters.
