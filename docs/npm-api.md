@@ -414,6 +414,20 @@ memory its largest conversion took, for as long as it is loaded: to give
 it back, run the conversion in a [worker](#jpeg-xl-in-a-web-worker) and
 terminate it, or in Node in a process of its own.
 
+### `whyNot(jpeg, "toJxl")`
+
+Why `toJxl` returned `undefined` for a file, with the results of the main
+entry points' [`whyNot`](#whynotjpeg-fn); a file over 512 MB is
+`"too-large"`. It tries the conversion again to find out, so ask only
+after a file was refused.
+
+```js
+import { toJxl, whyNot } from "smallpeg/jxl";
+
+const out = toJxl(jpeg);
+if (!out) console.log(whyNot(jpeg, "toJxl"));
+```
+
 ### Loading
 
 The entry point has a `.wasm` file of its own
@@ -437,15 +451,15 @@ const out = await jxl.toJxl(jpeg);
 jxl.terminate(); // when done
 ```
 
-It is a worker of its own, with `toJxl`, `ready` and `terminate()`, which
+It is a worker of its own, with `toJxl`, `whyNot`, `ready` and `terminate()`, which
 loads this entry point's `.wasm` and not the main one; the worker of
 `"smallpeg/worker"` does not have `toJxl`. Everything said of that one
 [above](#in-a-web-worker) holds here: the JPEG is copied in and the file
 moved back, calls run one at a time, `createWorker({ wasm })` takes the
 same kinds of source (for `jxl-web/smallpeg_jxl_wasm_bg.wasm`), and a
 call that traps stops the worker, which can then be replaced where a page
-would have to be reloaded. A JPEG over the 512 MB limit is refused
-without being copied to the worker.
+would have to be reloaded. `toJxl` refuses a JPEG over the 512 MB limit
+without copying it to the worker.
 
 ## Example: shrink a photo for upload
 

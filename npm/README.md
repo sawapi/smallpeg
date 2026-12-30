@@ -152,7 +152,8 @@ const jpeg = await smallpeg.encode(pixels, { quality: 80 });
 | `init(wasm?)`, `initSync(bytes)` | Load the WebAssembly module (browser build; no-ops in Node) |
 | `createWorker({ wasm? })` (from `/worker`) | The functions above returning promises, run in a Web Worker; `ready`, `terminate()` |
 | `toJxl(jpeg, { reconstruction })` (from `/jxl`, experimental) | `{ data, reconstruction }`: the JPEG as JPEG XL with the same image, or `undefined` |
-| `createWorker({ wasm? })` (from `/jxl/worker`, experimental) | `toJxl` returning a promise, run in a Web Worker; `ready`, `terminate()` |
+| `whyNot(jpeg, "toJxl")` (from `/jxl`, experimental) | Why `toJxl` returned `undefined`, as above |
+| `createWorker({ wasm? })` (from `/jxl/worker`, experimental) | `toJxl` and `whyNot` returning promises, run in a Web Worker; `ready`, `terminate()` |
 
 Images are plain `{ data, width, height, channels }` objects, and every
 image a function returns can be passed to the next. Details, options and
