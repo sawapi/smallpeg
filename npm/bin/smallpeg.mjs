@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
 import { chmodSync, lstatSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, extname, join } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { parseArgs } from "node:util";
 import { applyOrientation, decode, encode, fitWithin, iccProfile, info, optimize, resize, whyNot } from "../dist/node.mjs";
@@ -10,6 +10,7 @@ const usage = `smallpeg - make a JPEG smaller
 
 usage:
   smallpeg <in.jpg> -o <out.jpg> [options]
+  smallpeg <in.jpg> -o <out.jxl>
 
 A - in place of a file is standard input or output.
 
@@ -19,6 +20,9 @@ color profile:
   --quality <n>      JPEG quality, 1 to 100 (default: 80)
   --max-width <n>    reduce to at most this many pixels wide
   --max-height <n>   reduce to at most this many pixels high
+
+A name that ends in .jxl makes a JPEG XL file: the same image, smaller
+still, from which a JPEG XL decoder can write the original JPEG back.
 
 other options:
   -o, --output <file>
@@ -106,9 +110,14 @@ function encodeAgain(jpeg, quality = 80, maxWidth = 65535, maxHeight = 65535) {
   return encode(image, { quality, iccProfile: iccProfile(jpeg) });
 }
 
-// Why `input` was refused, for the person who gave it.
-function refusal(input, again) {
-  switch (whyNot(input, again ? "decode" : "optimize")) {
+// Names that promise a format this does not write. (Any other name gets a
+// JPEG.)
+const OTHER_FORMATS = [".avif", ".bmp", ".gif", ".heic", ".heif", ".jp2", ".pdf", ".png", ".svg", ".tif", ".tiff", ".webp"];
+
+// Why `input` was refused, for the person who gave it: `why` as `whyNot`
+// has it.
+function refusal(input, why, again, toJxl) {
+  switch (why) {
     case "not-jpeg":
       return "not a JPEG";
     case "damaged":
@@ -119,6 +128,10 @@ function refusal(input, again) {
       return "the JPEG is over the limits of what smallpeg takes";
     }
     default:
+      if (toJxl && !whyNot(input, "optimize")) {
+        if (info(input)?.components === 4) return "a CMYK JPEG cannot be converted to JPEG XL";
+        return "a kind of JPEG that cannot be converted to JPEG XL";
+      }
       if (again && info(input)?.components === 4 && !whyNot(input, "optimize")) {
         return "a CMYK JPEG cannot be encoded again; leave the options out to make it smaller as it is";
       }
@@ -145,13 +158,28 @@ async function main() {
   const maxHeight = integer(values, "max-height", 65535);
   const again = (quality ?? maxWidth ?? maxHeight) !== undefined;
 
+  const extension = extname(values.output).toLowerCase();
+  if (OTHER_FORMATS.includes(extension)) {
+    throw new Failure(`cannot write ${extension} files, only .jpg and .jxl`);
+  }
+  const toJxl = extension === ".jxl";
+  if (toJxl && again) {
+    throw new Failure("a .jxl file keeps the image as it is: leave out --quality, --max-width and --max-height");
+  }
+
   const input = positionals[0] === "-" ? await buffer(process.stdin) : readFileSync(positionals[0]);
-  let output = again ? encodeAgain(input, quality, maxWidth, maxHeight) : optimize(input);
+  // Its wasm is a module of its own, loaded only when needed.
+  const jxl = toJxl ? await import("../dist/jxl-node.mjs") : undefined;
+  const converted = jxl?.toJxl(input);
+  let output = toJxl ? converted?.data : again ? encodeAgain(input, quality, maxWidth, maxHeight) : optimize(input);
   if (!output) {
-    throw new Failure(`${positionals[0]}: ${refusal(input, again)}`);
+    const why = toJxl ? jxl.whyNot(input, "toJxl") : whyNot(input, again ? "decode" : "optimize");
+    throw new Failure(`${positionals[0]}: ${refusal(input, why, again, toJxl)}`);
   }
   let note = "";
-  if (output.length >= input.length) {
+  if (toJxl) {
+    if (!converted.reconstruction) note = "; the original JPEG cannot be had back from it, so keep that too";
+  } else if (output.length >= input.length) {
     if (again) {
       note = "; to make it smaller, lower --quality or leave the options out";
     } else {
