@@ -66,10 +66,12 @@ try {
   assert.match(works("small.jpg", "-o", "big.jpg", "--quality", "100"), /\(\+.*lower --quality/);
 
   // To JPEG XL, by the name of the output.
-  for (const name of ["out.jxl", "OUT2.JXL"]) {
+  for (const name of ["out.jxl", "OUT2.JXL", ".jxl"]) {
     assert.match(works("in.jpg", "-o", name), /^\d+ -> \d+ bytes \(-[\d.]+%\)\n$/);
     assert.ok(readFileSync(at(name)).equals(toJxl(input).data));
   }
+  writeFileSync(at("tiny.jpg"), encode({ data: data.subarray(0, 8 * 8), width: 8, height: 8, channels: 1 }));
+  assert.match(works("tiny.jpg", "-o", "tiny.jxl"), /\(\+.*; small JPEGs can come out larger as JPEG XL$/m);
   // Without what rebuilds the JPEG where the format cannot describe it:
   // here a grayscale frame header with sampling factors it does not have.
   const gray = Buffer.from(encode({ data: data.subarray(0, width * height), width, height, channels: 1 }));
@@ -133,10 +135,16 @@ try {
   fails(/cmyk\.jpg: a CMYK JPEG cannot be converted to JPEG XL$/m, "cmyk.jpg", "-o", "no.jxl");
   fails(/not a JPEG$/m, "text.jpg", "-o", "no.jxl");
   fails(/damaged or incomplete$/m, "cut.jpg", "-o", "no.jxl");
+  // A zero in a quantization table: a whole JPEG that JPEG XL cannot store.
+  const zero = readFileSync(at("in.jpg"));
+  zero[zero.indexOf(Buffer.from([0xff, 0xdb])) + 5 + 63] = 0;
+  writeFileSync(at("zero.jpg"), zero);
+  works("zero.jpg", "-o", "zero-small.jpg");
+  fails(/zero\.jpg: a kind of JPEG that cannot be converted to JPEG XL$/m, "zero.jpg", "-o", "no.jxl");
   for (const option of ["--quality", "--max-width", "--max-height"]) {
     fails(/a \.jxl file keeps the image as it is/, "in.jpg", "-o", "no.jxl", option, "50");
   }
-  for (const name of ["no.png", "no.WebP", "no.avif"]) fails(/cannot write \.\w+ files, only \.jpg and \.jxl$/m, "in.jpg", "-o", name);
+  for (const name of ["no.png", "no.WebP", "no.avif", "no.ico", ".png"]) fails(/cannot write \.\w+ files, only \.jpg and \.jxl$/m, "in.jpg", "-o", name);
   const huge = readFileSync(at("in.jpg"));
   const sof = huge.findIndex((b, i) => b === 0xff && (huge[i + 1] === 0xc0 || huge[i + 1] === 0xc2));
   huge.fill(0xff, sof + 5, sof + 9);
@@ -150,6 +158,7 @@ try {
   fails(/65535 x 65535 is over the limit/, "huge.jpg", "-o", "no.jxl");
   fails(/ENOENT/, "missing.jpg", "-o", "no.jpg");
   fails(/^smallpeg: nowhere\/no\.jpg: there is no folder nowhere$/m, "in.jpg", "-o", "nowhere/no.jpg");
+  fails(/^smallpeg: new\.jpg\/: cannot be written \(\w+\)$/m, "in.jpg", "-o", "new.jpg/");
   works("in.jpg", "-o", "q.jpg", "-q", "50");
   works("in.jpg", "-o", "quality.jpg", "--quality=50");
   assert.ok(readFileSync(at("q.jpg")).equals(readFileSync(at("quality.jpg"))));

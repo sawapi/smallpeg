@@ -730,6 +730,16 @@ pub(crate) fn split_stats<const N: usize>(
                 self.eobrun = 0;
             }
         }
+        /// `n` blocks with nothing in the band.
+        #[inline]
+        fn empty(&mut self, mut n: u32) {
+            while self.eobrun + n >= 32767 {
+                n -= 32767 - self.eobrun;
+                self.eobrun = 32767;
+                self.flush();
+            }
+            self.eobrun += n;
+        }
         /// The end of a block with `m` set in the band, which ends at `se`.
         #[inline]
         fn end(&mut self, m: u64, se: usize) {
@@ -737,10 +747,7 @@ pub(crate) fn split_stats<const N: usize>(
                 self.flush();
             }
             if (m >> se) & 1 == 0 {
-                self.eobrun += 1;
-                if self.eobrun == 32767 {
-                    self.flush();
-                }
+                self.empty(1);
             }
         }
     }
@@ -761,7 +768,19 @@ pub(crate) fn split_stats<const N: usize>(
     // Bit category of each nonzero coefficient of the current block; only
     // read at positions the block sets, so stale entries do no harm.
     let mut cat = [0u8; 64];
+    // Empty blocks not yet added to the bands, which all have them.
+    let mut empty = 0u32;
     for w in s.offsets.windows(2) {
+        if w[0] == w[1] {
+            empty += 1;
+            continue;
+        }
+        if empty > 0 {
+            for band in counts.iter_mut().flat_map(|c| &mut c.2) {
+                band.empty(empty);
+            }
+            empty = 0;
+        }
         // sig[al]: positions still nonzero after the point transform al,
         // i.e. whose category exceeds al. Built without branches.
         let mut sig = [0u64; 3];
@@ -814,6 +833,7 @@ pub(crate) fn split_stats<const N: usize>(
         .into_iter()
         .map(|(_, parts, bands)| {
             let whole = |(b, mut band): (usize, Band)| {
+                band.empty(empty);
                 band.flush();
                 let of_band = match b {
                     0 => &parts[..],
@@ -963,5 +983,14 @@ mod tests {
         check(&s, []);
         check(&s, [2, 5, 8]);
         check(&s, [1, 17, 40, 62]);
+        // Runs of empty blocks around the longest one that can be coded, at
+        // the start, between two blocks and at the end.
+        for n in [0, 1, 32766, 32767, 32768, 65534, 65535, 100_000] {
+            let mut offsets = vec![0; n + 1];
+            offsets.extend(vec![2; n + 1]);
+            offsets.extend(vec![3; n + 1]);
+            let entries = vec![(3, -5), (63, 1), (9, 2)];
+            check(&SparseAc { offsets, entries }, [2, 5, 8]);
+        }
     }
 }

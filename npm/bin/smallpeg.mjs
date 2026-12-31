@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
-import { chmodSync, lstatSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, extname, join } from "node:path";
+import { chmodSync, existsSync, lstatSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { buffer } from "node:stream/consumers";
 import { parseArgs } from "node:util";
 import { applyOrientation, decode, encode, fitWithin, iccProfile, info, optimize, resize, whyNot } from "../dist/node.mjs";
@@ -12,7 +12,7 @@ usage:
   smallpeg <in.jpg> -o <out.jpg> [options]
   smallpeg <in.jpg> -o <out.jxl>
 
-A - in place of a file is standard input or output.
+A - in place of a file is standard input or output (always a JPEG).
 
 Without options, not a pixel changes and the metadata is kept. With any of
 these the image is encoded again, upright, without its metadata except the
@@ -91,7 +91,7 @@ function writeReplacing(path, data) {
   } catch (e) {
     rmSync(tmp, { force: true });
     // Not the name of the temporary file, which says nothing to anyone.
-    if (e.code === "ENOENT") throw new Failure(`${path}: there is no folder ${dirname(target)}`);
+    if (e.code === "ENOENT" && !existsSync(dirname(target))) throw new Failure(`${path}: there is no folder ${dirname(target)}`);
     if (e.syscall) throw new Failure(`${path}: cannot be written (${e.code})`);
     throw e;
   }
@@ -115,7 +115,10 @@ function encodeAgain(jpeg, quality = 80, maxWidth = 65535, maxHeight = 65535) {
 
 // Names that promise a format this does not write. (Any other name gets a
 // JPEG.)
-const OTHER_FORMATS = [".avif", ".bmp", ".gif", ".heic", ".heif", ".jp2", ".pdf", ".png", ".svg", ".tif", ".tiff", ".webp"];
+const OTHER_FORMATS = (
+  ".apng .avif .avifs .bmp .dng .eps .exr .gif .heic .heics .heif .ico .j2k .jls .jp2 .jpx .jxr " +
+  ".pam .pbm .pdf .pgm .png .pnm .ppm .psd .qoi .svg .tga .tif .tiff .webp"
+).split(" ");
 
 // Why `input` was refused, for the person who gave it: `why` as `whyNot`
 // has it.
@@ -161,7 +164,8 @@ async function main() {
   const maxHeight = integer(values, "max-height", 65535);
   const again = (quality ?? maxWidth ?? maxHeight) !== undefined;
 
-  const extension = extname(values.output).toLowerCase();
+  // Of the whole name, so that `.jxl` alone counts too (not for `extname`).
+  const extension = /\.[^.]*$/.exec(basename(values.output).toLowerCase())?.[0];
   if (OTHER_FORMATS.includes(extension)) {
     throw new Failure(`cannot write ${extension} files, only .jpg and .jxl`);
   }
@@ -182,6 +186,7 @@ async function main() {
   let note = "";
   if (toJxl) {
     if (!converted.reconstruction) note = "; the original JPEG cannot be had back from it, so keep that too";
+    else if (output.length >= input.length) note = "; small JPEGs can come out larger as JPEG XL";
   } else if (output.length >= input.length) {
     if (again) {
       note = "; to make it smaller, lower --quality or leave the options out";

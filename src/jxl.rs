@@ -1,6 +1,6 @@
-//! JPEG to JPEG XL recompression. Experimental: behind the `jxl`
-//! feature, and outside the crate's compatibility promise until it
-//! settles; the functions and their output may change in any release.
+//! JPEG to JPEG XL recompression, behind the `jxl` feature. The functions
+//! are as stable as the rest of the crate; the bytes they write may change
+//! in any release, as the encoder's may.
 //!
 //! The JPEG's quantized DCT coefficients are stored as they are in a
 //! JPEG XL VarDCT frame (8x8 DCT blocks, the JPEG's own quantization
@@ -54,6 +54,9 @@ use frame::Frame;
 /// }
 /// ```
 ///
+/// A JPEG under about 3 KB can come out larger, as that data then takes
+/// more than is saved.
+///
 /// With the `parallel` feature it uses several threads
 /// ([`JxlOptions::threads`]), except to read the JPEG; the output is the
 /// same. It takes about 4 to 12 bytes of memory per pixel besides the
@@ -66,13 +69,13 @@ use frame::Frame;
 /// Exif, XMP, or past level 5's limits) is held twice for a moment at
 /// the end.
 ///
-/// Experimental (the `jxl` feature): this function and its output may
-/// change in any release.
+/// Needs the `jxl` feature. The bytes of the file may change in any
+/// release, as better ways to code it are found; the image does not.
 pub fn jpeg_to_jxl(data: &[u8]) -> Result<JxlOutput, Error> {
     jpeg_to_jxl_with(data, &JxlOptions::default())
 }
 
-/// What [`jpeg_to_jxl`] returns. Experimental like the functions.
+/// What [`jpeg_to_jxl`] returns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct JxlOutput {
@@ -86,7 +89,7 @@ pub struct JxlOutput {
     pub reconstruction: bool,
 }
 
-/// Options for [`jpeg_to_jxl_with`]. Experimental like the functions.
+/// Options for [`jpeg_to_jxl_with`].
 ///
 /// ```
 /// // Leave out what rebuilds the JPEG file, for the smallest output:
@@ -117,8 +120,8 @@ pub struct JxlOptions {
     pub reconstruction: bool,
     /// Number of worker threads used with the `parallel` feature, as in
     /// [`Encoder::threads`](crate::Encoder::threads): 0, the default, is
-    /// the available cores up to 8. Small images use fewer. The output is
-    /// the same for any count.
+    /// the available cores up to 8, and 1 starts none. Small images use
+    /// fewer. The output is the same for any count.
     pub threads: usize,
 }
 
@@ -152,7 +155,7 @@ impl JxlOptions {
     }
 }
 
-/// [`jpeg_to_jxl`] with options. Experimental in the same way.
+/// [`jpeg_to_jxl`] with options.
 pub fn jpeg_to_jxl_with(data: &[u8], options: &JxlOptions) -> Result<JxlOutput, Error> {
     let p = parse_and_decode(data, &options.limits)?;
     let mut f = Frame::new(&p, (1, 1))?;
@@ -610,7 +613,7 @@ mod tests {
         assert!(jpeg_to_jxl(&jpeg).is_ok());
         let dqt = jpeg.windows(2).position(|w| w == [0xFF, 0xDB]).unwrap();
         jpeg[dqt + 5 + 63] = 0;
-        assert!(jpeg_to_jxl(&jpeg).is_err());
+        assert_eq!(jpeg_to_jxl(&jpeg), Err(Error::Unsupported));
     }
 
     /// Components may have any ids, which say nothing about the image

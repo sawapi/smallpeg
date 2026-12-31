@@ -20,6 +20,8 @@ WebAssembly in Node and the browser.
 smallpeg does one job: making JPEG files small. It fits when you want to
 
 - shrink JPEGs you already have without changing a pixel,
+- store JPEGs as JPEG XL, smaller still, and be able to get the original
+  files back,
 - compress photos in the browser, before upload or without uploading them
   at all,
 - write small JPEGs without adding a C library or any other dependency.
@@ -39,6 +41,7 @@ Something else fits better when you
 cargo add smallpeg      # Rust
 npm install smallpeg    # Node and the browser
 npx smallpeg photo.jpg -o smaller.jpg    # or straight from the command line
+npx smallpeg photo.jpg -o photo.jxl      # the same, as JPEG XL
 ```
 
 The npm package has its own [README](https://github.com/sawapi/smallpeg/blob/main/npm/README.md)
@@ -86,12 +89,33 @@ fn main() -> std::io::Result<()> {
 }
 ```
 
+Convert a JPEG to JPEG XL. The image is the same, a photo comes out about
+10% smaller than the optimized JPEG, and a JPEG XL decoder can write the
+original file back byte for byte when `reconstruction` is true. Chrome 155,
+Firefox 158 and Safari 17 and later display it. This needs
+`cargo add smallpeg --features jxl`:
+
+```rust
+fn main() -> std::io::Result<()> {
+    let input = std::fs::read("photo.jpg")?;
+
+    match smallpeg::jpeg_to_jxl(&input) {
+        Ok(output) => {
+            std::fs::write("photo.jxl", &output.data)?;
+            println!("original can be rebuilt: {}", output.reconstruction);
+        }
+        Err(why) => println!("photo.jpg: {why}"),
+    }
+    Ok(())
+}
+```
+
 ## Features
 
 - **Encode** grayscale, RGB and CMYK, baseline or progressive, with
   trellis quantization and per-image Huffman tables.
 - **Optimize** an existing JPEG losslessly: same pixels, fewer bytes.
-- **Recompress as JPEG XL** (experimental, the `jxl` feature and
+- **Recompress as JPEG XL** (the `jxl` feature and
   `smallpeg/jxl` on npm): the same image in a smaller file, from which a
   JPEG XL decoder can write the original JPEG back byte for byte.
 - **Turn upright** a phone photo by its EXIF orientation, losslessly.

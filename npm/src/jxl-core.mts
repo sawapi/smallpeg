@@ -1,5 +1,5 @@
 // The typed API of the `smallpeg/jxl` entry points, which have a wasm
-// module of their own. Experimental: it may change in any release.
+// module of their own.
 
 import type { MAX_JXL_INPUT } from "./protocol.mjs";
 import { type Bytes, jpegBytes, opts, owned, REASONS, type Reason, show } from "./core.mjs";

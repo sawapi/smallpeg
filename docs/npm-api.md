@@ -7,6 +7,7 @@ function's documentation shows up in editors.
 
 ```sh
 npx smallpeg <in.jpg> -o <out.jpg> [options]
+npx smallpeg <in.jpg> -o <out.jxl>
 ```
 
 Without options this is [`optimize`](#optimizejpeg-options): the pixels and
@@ -20,8 +21,13 @@ keeps its color profile but no other metadata (EXIF, GPS position):
 - `--max-width <n>`, `--max-height <n>`: reduce to fit, keeping the aspect
   ratio. Images are never enlarged.
 
+When the name of the output ends in `.jxl`, the command writes JPEG XL
+instead, as [`toJxl`](#tojxljpeg-options) does. The image stays as it is, so
+the options above are refused. The names of other common image formats,
+such as `.png`, are refused too; any other name gets a JPEG.
+
 `-` in place of a file is standard input or output; the line that reports
-the sizes then goes to standard error.
+the sizes then goes to standard error. Standard output is always a JPEG.
 
 The output is written only once it is complete, so it can be the input
 file. The command exits with 1 and a message on standard error if it fails.
@@ -33,8 +39,8 @@ file. The command exits with 1 and a message on standard error if it fails.
 | `"smallpeg"` | Node, and browsers through a bundler (resolves to the browser build there) |
 | `"smallpeg/web"` | Browsers and bundlers, explicitly |
 | `"smallpeg/worker"` | Browsers and bundlers: the same functions run in a Web Worker ([below](#in-a-web-worker)) |
-| `"smallpeg/jxl"`, `"smallpeg/jxl/web"` | Experimental: JPEG to JPEG XL ([below](#experimental-jpeg-xl)), with a `.wasm` file of its own |
-| `"smallpeg/jxl/worker"` | Experimental: that conversion run in a Web Worker ([below](#jpeg-xl-in-a-web-worker)), in browsers and bundlers |
+| `"smallpeg/jxl"`, `"smallpeg/jxl/web"` | JPEG to JPEG XL ([below](#jpeg-xl)), with a `.wasm` file of its own |
+| `"smallpeg/jxl/worker"` | That conversion run in a Web Worker ([below](#jpeg-xl-in-a-web-worker)), in browsers and bundlers |
 
 The first two export the same functions. The browser build has to load its `.wasm`
 file before use:
@@ -359,11 +365,13 @@ smallpeg.terminate(); // when done
   in an inconsistent state: later calls reject, and `terminate()` it and
   create a new one to go on.
 
-## Experimental: JPEG XL
+## JPEG XL
 
 `smallpeg/jxl` recompresses a JPEG as JPEG XL without changing the image.
-It is experimental: the function and its output may change in any
-release.
+Chrome 155, Firefox 158 and Safari 17 and later display the result. The
+package writes JPEG XL but does not read it: getting the JPEG back takes a
+JPEG XL decoder that can rebuild JPEG files. The bytes of the output may
+change in any release; the image does not.
 
 ```js
 import { init, toJxl } from "smallpeg/jxl";
@@ -388,7 +396,8 @@ it, over 100 megapixels or 128 scans, files over 512 MB, and input it
 cannot read. Color and grayscale JPEGs,
 baseline and progressive. The JPEG's coefficients are
 stored as they are, so the image is the same; a photo's file comes out
-about 10% smaller. The color profile, Exif and XMP carry over
+about 10% smaller. A JPEG under about 3 KB can come out larger, unless
+`reconstruction` is off. The color profile, Exif and XMP carry over
 (`stripMetadata` first removes Exif and XMP). A color profile that is
 damaged, for another kind of image or of a kind some decoders cannot use
 stays only in the reconstruction data, as they would refuse the file for
@@ -418,6 +427,20 @@ memory its largest conversion took, for as long as it is loaded: to give
 it back, run the conversion in a [worker](#jpeg-xl-in-a-web-worker) and
 terminate it, or in Node in a process of its own.
 
+### `whyNot(jpeg, "toJxl")`
+
+Why `toJxl` returned `undefined` for a file, with the results of the main
+entry points' [`whyNot`](#whynotjpeg-fn); a file over 512 MB is
+`"too-large"`. It tries the conversion again to find out, so ask only
+after a file was refused.
+
+```js
+import { toJxl, whyNot } from "smallpeg/jxl";
+
+const out = toJxl(jpeg);
+if (!out) console.log(whyNot(jpeg, "toJxl"));
+```
+
 ### Loading
 
 The entry point has a `.wasm` file of its own
@@ -441,15 +464,15 @@ const out = await jxl.toJxl(jpeg);
 jxl.terminate(); // when done
 ```
 
-It is a worker of its own, with `toJxl`, `ready` and `terminate()`, which
+It is a worker of its own, with `toJxl`, `whyNot`, `ready` and `terminate()`, which
 loads this entry point's `.wasm` and not the main one; the worker of
 `"smallpeg/worker"` does not have `toJxl`. Everything said of that one
 [above](#in-a-web-worker) holds here: the JPEG is copied in and the file
 moved back, calls run one at a time, `createWorker({ wasm })` takes the
 same kinds of source (for `jxl-web/smallpeg_jxl_wasm_bg.wasm`), and a
 call that traps stops the worker, which can then be replaced where a page
-would have to be reloaded. A JPEG over the 512 MB limit is refused
-without being copied to the worker.
+would have to be reloaded. `toJxl` refuses a JPEG over the 512 MB limit
+without copying it to the worker.
 
 ## Example: shrink a photo for upload
 

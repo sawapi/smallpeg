@@ -141,7 +141,7 @@ the frame size declared in the header, not the file size, so for input you
 do not control, check `jpeg_info` first or pass a `Limits` to the `_with`
 variants (`decode_jpeg_with`, `optimize_jpeg_with`, `upright_jpeg_with`, ...). `Limits` caps the
 frame's pixel count (100 megapixels by default) and the number of
-progressive scans. All of them, and the experimental `jpeg_to_jxl`, are fuzzed
+progressive scans. All of them, and `jpeg_to_jxl`, are fuzzed
 weekly in CI.
 
 `Error` says why a file was refused:
@@ -156,17 +156,18 @@ weekly in CI.
 Damage can look like another reason, so treat it as a hint for the person
 with the file. More reasons may be added.
 
-## JPEG XL (experimental)
+## JPEG XL
 
 With the `jxl` feature, `jpeg_to_jxl` recompresses a JPEG as JPEG XL. The
 JPEG's coefficients are stored as they are, so the image is the same and
 only the entropy coding changes; a photo comes out about 10% smaller than
 the optimized JPEG. Unless turned off with
 `JxlOptions::reconstruction(false)`, the file also holds what a JPEG XL
-decoder needs to write the original JPEG back byte for byte.
+decoder needs to write the original JPEG back byte for byte. With that, a
+JPEG under about 3 KB can come out larger.
 
 ```toml
-smallpeg = { version = "0.21", features = ["jxl"] }
+smallpeg = { version = "0.22", features = ["jxl"] }
 ```
 
 ```rust
@@ -185,13 +186,15 @@ Not converted:
 - kinds of JPEG the rest of the crate does not read either, such as
   arithmetic-coded and lossless ones (`Error::Unsupported`)
 - a quantization table with a zero in it, which JPEG XL has no way to
-  store (`Error::Damaged`)
+  store (`Error::Unsupported`)
 - over 100 megapixels or 128 scans, unless `JxlOptions::limits` allows
   more (`Error::TooLarge`)
 
-The feature is outside the crate's compatibility promise: the functions
-and their output may change in any release. From JavaScript it is
-`smallpeg/jxl` ([npm-api.md](npm-api.md#experimental-jpeg-xl)).
+Chrome 155, Firefox 158 and Safari 17 and later display JPEG XL. smallpeg
+writes it but does not read it: getting the JPEG back takes a JPEG XL
+decoder that can rebuild JPEG files. The bytes of the output may change in
+any release; the image does not. From JavaScript it is `smallpeg/jxl`
+([npm-api.md](npm-api.md#jpeg-xl)).
 
 ## Threads
 
@@ -202,8 +205,9 @@ sets the number of threads (by default the available cores, up to 8; at
 most 64). Small images use fewer, where threads would not pay off. The
 output is byte-identical for any thread count. `optimize_jpeg` and
 `upright_jpeg` use threads too where they write progressive output, with
-the default number. It is not available on `wasm32-unknown-unknown`.
+the default number, and `jpeg_to_jxl` for most of its work, with
+`JxlOptions::threads` to set how many. It is not available on `wasm32-unknown-unknown`.
 
 ```toml
-smallpeg = { version = "0.21", features = ["parallel"] }
+smallpeg = { version = "0.22", features = ["parallel"] }
 ```

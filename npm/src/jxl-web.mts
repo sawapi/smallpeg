@@ -67,7 +67,7 @@ export type { Bytes, JxlOptions, JxlOutput, Reason } from "./jxl-core.mjs";
  * `reconstruction` in the result says whether a JPEG XL decoder can write
  * the original JPEG file back from it byte for byte.
  *
- * Experimental: this function and its output may change in any release.
+ * The bytes of the file may change in any release; the image does not.
  *
  * @throws {TypeError} for arguments of the wrong kind.
  */
@@ -82,8 +82,6 @@ export const toJxl: JxlApi["toJxl"] = api.toJxl;
  * const out = toJxl(jpeg);
  * if (!out) console.log(whyNot(jpeg, "toJxl"));
  * ```
- *
- * Experimental like the function.
  *
  * @throws {TypeError} for arguments of the wrong kind.
  */

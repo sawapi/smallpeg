@@ -5,28 +5,44 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
-- npm: `whyNot(jpeg, "toJxl")` from `smallpeg/jxl` and its worker says why
-  `toJxl` returned `undefined`: `"not-jpeg"`, `"damaged"`, `"unsupported"`
-  or `"too-large"`.
-- The `smallpeg` command writes a JPEG XL file when the output's name ends
-  in `.jxl`. It used to put a JPEG under that name, as it did for `.png`,
-  `.webp` and other image formats it does not write; those are refused now.
+## 0.22.0
+
+JPEG XL conversion is no longer experimental, and its files are smaller.
+Encoding takes a third less memory, and lossless optimization less time.
+Nothing that worked before needs a change, except command lines that wrote
+a JPEG under another format's name.
+
+- JPEG XL conversion (`jpeg_to_jxl`, and `toJxl` on npm) is no longer
+  experimental: the functions are as stable as the rest of the library.
+  The bytes they write may still change in any release.
 - JPEG XL files are smaller: most photographs and documents by up to 1%,
   photographs full of fine detail by 2 to 6%, ones that had been saved as
   JPEG before by 2 to 10%, and sheet music, the best case found, by 8 to
-  13%. Some files under 500 bytes grow by a byte or two.
-- Converting to JPEG XL takes about 9 to 13% less time in native builds
-  and 5 to 17% less in WebAssembly, on the images measured.
+  13%. Of small files, about 1 in 20 grows, by up to 3% (some 100 bytes).
+- Converting to JPEG XL takes 6 to 10% less time in native builds for most
+  images measured, and 2 to 13% less in WebAssembly.
 - With the `parallel` feature, `jpeg_to_jxl` uses several threads. On one
-  machine an 8-megapixel photo took 71 ms with four threads and 151 ms with
-  one, a page of text 7.8 and 13 ms. The files are the same.
-  `JxlOptions::threads` sets the number, as `Encoder::threads` does.
-- Lossless optimization takes 6 to 10% less time for most images measured,
-  and 11 to 19% less in WebAssembly. The files are the same.
+  machine an 8-megapixel photo took 69 ms with four threads and 152 ms with
+  one, a page of text 7.5 and 13 ms. The files are the same.
+  `JxlOptions::threads` sets the number, as `Encoder::threads` does; with 1
+  it starts none.
+- Lossless optimization takes 10 to 13% less time for most images measured,
+  and 12 to 22% less in WebAssembly. The files are the same.
 - Encoding takes about a third less memory for photographs: 6.5 bytes per
   pixel instead of 9.8, and 13 instead of 19.6 at 4:4:4. In WebAssembly a
-  12-megapixel photo takes 78 MB instead of 117. Noise at the highest
-  qualities takes about as much as before.
+  12-megapixel photo takes 78 MB instead of 117. Noise takes
+  about as much as before, or in WebAssembly up to 20% more if gray. Small
+  or nearly empty images take a few percent more time to encode.
+- The `smallpeg` command writes a JPEG XL file when the output's name ends
+  in `.jxl`. It used to put a JPEG under that name, as it did for `.png`,
+  `.webp` and the like; the names of other common image formats are refused
+  now.
+- npm: `whyNot(jpeg, "toJxl")` from `smallpeg/jxl` and its worker says why
+  `toJxl` returned `undefined`: `"not-jpeg"`, `"damaged"`, `"unsupported"`
+  or `"too-large"`.
+- `jpeg_to_jxl` gives `Error::Unsupported`, not `Damaged`, for a JPEG with a
+  zero in a quantization table: the file is whole, but JPEG XL cannot store
+  that.
 - The command takes `-q` for `--quality`, and says so when the folder of the
   output does not exist or cannot be written to.
 - The documentation lists the JPEGs that are not converted to JPEG XL, and
