@@ -371,7 +371,9 @@ smallpeg.terminate(); // when done
 Chrome 155, Firefox 158 and Safari 17 and later display the result. The
 package writes JPEG XL but does not read it: getting the JPEG back takes a
 JPEG XL decoder that can rebuild JPEG files. The bytes of the output may
-change in any release; the image does not.
+change in any release; the image does not. (A JPEG coded as RGB instead of
+the usual YCbCr can show slightly lighter or darker at low quality, clearly
+so at the very lowest; the JPEG can be rebuilt all the same.)
 
 ```js
 import { init, toJxl } from "smallpeg/jxl";
@@ -393,7 +395,7 @@ Returns `{ data, reconstruction }`, or `undefined` for a file it cannot
 convert: CMYK JPEGs, chroma subsampling other than 4:4:4,
 4:2:2, 4:4:0 and 4:2:0 (such as 4:1:1), or any in a JPEG that is coded as
 RGB instead of the usual YCbCr, a quantization table with a zero in
-it, over 100 megapixels or 128 scans, files over 512 MB, and input it
+it, or in an RGB one a DC step over 1024, over 100 megapixels or 128 scans, files over 512 MB, and input it
 cannot read. Color and grayscale JPEGs,
 baseline and progressive. The JPEG's coefficients are
 stored as they are, so the image is the same; a photo's file comes out

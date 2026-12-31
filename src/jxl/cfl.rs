@@ -5,7 +5,8 @@
 //! What is stored is a coefficient less a rounded product. A decoder that
 //! rebuilds the JPEG rounds alike and gets the coefficient back; one that
 //! makes the image adds the product as it is, so that chroma coefficient
-//! ends up to half a quantizer step away from the JPEG's.
+//! ends up to about half a quantizer step away from the JPEG's, or a whole
+//! one where steps are fine: the rebuilding one also cuts off the factor.
 //!
 //! In an RGB-coded JPEG green stands for luma, and wherever the image is
 //! gray, red and blue are the same as it. If they have the same quantizer
@@ -172,7 +173,7 @@ fn best_factor(
         return if bits(STEPS) < best.1 { STEPS as i8 } else { 0 };
     }
     // Most tiles of a photo: far from a gain, so none is looked for.
-    if bits(guess) > none + none / 64 {
+    if bits(guess) > none.saturating_add(none / 64) {
         return 0;
     }
     for (n, step) in [16, 6, 2, 1].into_iter().enumerate() {
