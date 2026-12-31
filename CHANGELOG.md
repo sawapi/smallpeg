@@ -13,6 +13,8 @@ entries before it record development that preceded publication.
 - JPEGs coded as RGB instead of YCbCr are converted to JPEG XL too, if
   they have no subsampling. They shrink far more than others do: slides,
   screens and photographs came out 31 to 84% smaller.
+- JPEG XL files keep white paper white a little more often: the size of a
+  brightness step was cut off, and is rounded up now.
 
 ## 0.22.0
 
