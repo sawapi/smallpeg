@@ -195,6 +195,8 @@ Not converted:
   arithmetic-coded and lossless ones (`Error::Unsupported`)
 - a quantization table with a zero in it, which JPEG XL has no way to
   store (`Error::Unsupported`)
+- a DC quantization step over 1024 in a JPEG coded as RGB, which no usual
+  encoder writes (`Error::Unsupported`)
 - over 100 megapixels or 128 scans, unless `JxlOptions::limits` allows
   more (`Error::TooLarge`)
 
@@ -202,8 +204,9 @@ Chrome 155, Firefox 158 and Safari 17 and later display JPEG XL. smallpeg
 writes it but does not read it: getting the JPEG back takes a JPEG XL
 decoder that can rebuild JPEG files. The bytes of the output may change in
 any release; the image does not. (A JPEG coded as RGB can show slightly
-lighter or darker at low quality, as JPEG XL rounds its middle level to a
-whole step; the JPEG can be rebuilt all the same.) From JavaScript it is
+lighter or darker at low quality, clearly so at the very lowest, as JPEG XL
+rounds its middle level to a whole step; the JPEG can be rebuilt all the
+same.) From JavaScript it is
 `smallpeg/jxl` ([npm-api.md](npm-api.md#jpeg-xl)).
 
 ## Threads

@@ -480,6 +480,11 @@ impl<'a> Frame<'a> {
                 // The block grid must be the one JPEG XL derives.
                 return Err(Error::Damaged);
             };
+            // Past this not even one step fits below the middle level, and
+            // the image would show 128 levels too dark.
+            if rgb && q[0] > 1024 {
+                return Err(Error::Unsupported);
+            }
             let dc_add = if rgb { 1024 / q[0] as i32 } else { 0 };
             // The frame says that 16 bits are enough.
             if rgb

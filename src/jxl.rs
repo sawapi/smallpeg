@@ -31,7 +31,8 @@ use frame::Frame;
 /// Recompress a baseline or progressive JPEG, color or grayscale, as
 /// JPEG XL without changing its coefficients. An [`Error`] for files this
 /// cannot carry over (CMYK, sampling factors other than 1 and 2, or other
-/// than 1 if it is coded as RGB, a zero in a quantization table).
+/// than 1 if it is coded as RGB, a zero in a quantization table, or in an
+/// RGB one a DC step over 1024).
 ///
 /// The file also holds what a JPEG XL decoder needs to write the
 /// original JPEG back, byte for byte, when the format can describe it:
@@ -73,7 +74,10 @@ use frame::Frame;
 ///
 /// Needs the `jxl` feature. The bytes of the file may change in any
 /// release, as better ways to code it are found; the image does not
-/// (but see [`JxlOptions::chroma_from_luma`], off by default).
+/// (but see [`JxlOptions::chroma_from_luma`], off by default). A JPEG
+/// coded as RGB instead of YCbCr can show slightly lighter or darker at low
+/// quality, clearly so at the very lowest, as JPEG XL rounds its middle
+/// level to a whole step; the JPEG can be rebuilt all the same.
 pub fn jpeg_to_jxl(data: &[u8]) -> Result<JxlOutput, Error> {
     jpeg_to_jxl_with(data, &JxlOptions::default())
 }
@@ -134,7 +138,8 @@ pub struct JxlOptions {
     /// The original JPEG can be rebuilt byte for byte as without it. But
     /// the image is no longer exactly the JPEG's: a viewer showing the
     /// JPEG XL file gets slightly different colors, mostly along edges, as
-    /// each chroma coefficient can end up to half a quantizer step away.
+    /// each chroma coefficient can end up about half a quantizer step
+    /// away, or a whole one at high quality, where steps are fine.
     /// Without [`reconstruction`](JxlOptions::reconstruction) that image
     /// is all there is.
     pub chroma_from_luma: bool,
@@ -689,39 +694,40 @@ mod tests {
         assert_eq!(jpeg_to_jxl(&jpeg), Err(Error::Unsupported));
     }
 
+    /// `jpeg` with other ids in its frame and scan headers.
+    fn with_ids(jpeg: &[u8], ids: [u8; 3], jfif: bool) -> Vec<u8> {
+        let mut j = jpeg.to_vec();
+        let mut at = 2;
+        while at < j.len() - 2 {
+            let (marker, len) = (j[at + 1], u16::from_be_bytes([j[at + 2], j[at + 3]]));
+            let (first, step) = match marker {
+                0xC0 | 0xC2 => (at + 10, 3),
+                0xDA => (at + 5, 2),
+                _ => (0, 0),
+            };
+            if step > 0 {
+                for i in 0..j[first - 1] as usize {
+                    let id = &mut j[first + step * i];
+                    *id = ids[*id as usize - 1];
+                }
+            }
+            at += 2 + len as usize;
+            // Over the scan's data to the next marker.
+            while j[at] != 0xFF || j[at + 1] == 0 {
+                at += 1;
+            }
+        }
+        if !jfif {
+            j.drain(2..20);
+        }
+        j
+    }
+
     /// Components may have any ids, which say nothing about the image
     /// except for "RGB" without a JFIF segment: those are coded as RGB,
     /// which JPEG XL can only have at full resolution.
     #[test]
     fn component_ids_do_not_matter() {
-        // `jpeg` with other ids in its frame and scan headers.
-        fn with_ids(jpeg: &[u8], ids: [u8; 3], jfif: bool) -> Vec<u8> {
-            let mut j = jpeg.to_vec();
-            let mut at = 2;
-            while at < j.len() - 2 {
-                let (marker, len) = (j[at + 1], u16::from_be_bytes([j[at + 2], j[at + 3]]));
-                let (first, step) = match marker {
-                    0xC0 | 0xC2 => (at + 10, 3),
-                    0xDA => (at + 5, 2),
-                    _ => (0, 0),
-                };
-                if step > 0 {
-                    for i in 0..j[first - 1] as usize {
-                        let id = &mut j[first + step * i];
-                        *id = ids[*id as usize - 1];
-                    }
-                }
-                at += 2 + len as usize;
-                // Over the scan's data to the next marker.
-                while j[at] != 0xFF || j[at + 1] == 0 {
-                    at += 1;
-                }
-            }
-            if !jfif {
-                j.drain(2..20);
-            }
-            j
-        }
         let rgb: Vec<u8> = (0..40 * 24 * 3).map(|i| (i * 7 % 256) as u8).collect();
         for progressive in [false, true] {
             for sampling in [crate::Sampling::S420, crate::Sampling::S444] {
@@ -746,6 +752,48 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The middle level of an RGB-coded JPEG is stored in whole DC steps,
+    /// so there has to be one that is no larger.
+    #[test]
+    fn rgb_with_a_dc_step_past_the_middle_is_refused() {
+        // `jpeg` with 16-bit tables that have this DC step.
+        fn with_dc_step(jpeg: &[u8], step: u16) -> Vec<u8> {
+            let mut out = jpeg[..2].to_vec();
+            let mut at = 2;
+            while jpeg[at + 1] != 0xDA {
+                let end = at + 2 + u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]]) as usize;
+                match jpeg[at + 1] {
+                    0xDB => {
+                        for table in jpeg[at + 4..end].chunks(65) {
+                            out.extend([0xFF, 0xDB, 0, 131, 0x10 | table[0]]);
+                            out.extend(step.to_be_bytes());
+                            out.extend(table[2..].iter().flat_map(|&q| [0, q]));
+                        }
+                    }
+                    _ => out.extend(&jpeg[at..end]),
+                }
+                at = end;
+            }
+            out.extend(&jpeg[at..]);
+            out
+        }
+        let enc = crate::Encoder::new(85).sampling(crate::Sampling::S444);
+        let ycc = enc.encode_rgb(&[128; 16 * 16 * 3], 16, 16);
+        let rgb = with_ids(&ycc, *b"RGB", false);
+        for step in [1, 1024] {
+            assert!(
+                jpeg_to_jxl(&with_dc_step(&rgb, step))
+                    .unwrap()
+                    .reconstruction
+            );
+        }
+        assert_eq!(
+            jpeg_to_jxl(&with_dc_step(&rgb, 1025)),
+            Err(Error::Unsupported)
+        );
+        assert!(jpeg_to_jxl(&with_dc_step(&ycc, 1025)).is_ok());
     }
 
     #[test]
