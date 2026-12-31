@@ -109,8 +109,14 @@ impl Bits {
     }
 }
 
-/// Binary16 bits of `v`, truncating the mantissa (the decoder sees exactly
-/// these values, so the choice only needs to be consistent).
+/// `v`, positive and in the normal range of binary16, as the binary16
+/// number next above it or, without `up`, the nearest.
+pub(super) fn round_to_f16(v: f32, up: bool) -> f32 {
+    let add = if up { 0x1FFF } else { 0x1000 };
+    f32::from_bits((v.to_bits() + add) & !0x1FFF)
+}
+
+/// Binary16 bits of `v`, truncating the mantissa.
 fn f16_bits(v: f32) -> u16 {
     let b = v.to_bits();
     let sign = (b >> 31) as u16;
@@ -147,7 +153,22 @@ pub(super) fn pack_signed(v: i32) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::Bits;
+    use super::{Bits, f16_bits, round_to_f16};
+
+    #[test]
+    fn rounds_to_binary16() {
+        let step = 1.0 / 1024.0;
+        for (v, near, up) in [
+            (1.0, 1.0, 1.0),
+            (1.0 + 0.25 * step, 1.0, 1.0 + step),
+            (1.0 + 0.75 * step, 1.0 + step, 1.0 + step),
+            // Over to the next power of two.
+            (2.0 - 0.25 * step, 2.0, 2.0),
+        ] {
+            assert_eq!((round_to_f16(v, false), round_to_f16(v, true)), (near, up));
+            assert_eq!(f16_bits(up), f16_bits(up * 1.0001), "exact in binary16");
+        }
+    }
 
     /// `put_many` writes what `put` does, whatever waits before it.
     #[test]

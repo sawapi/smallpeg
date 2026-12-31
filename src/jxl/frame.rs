@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::Meta;
-use super::bits::{Bits, ceil_log2, pack_signed};
+use super::bits::{Bits, ceil_log2, pack_signed, round_to_f16};
 use super::cfl::{self, Cfl, TILE};
 use super::entropy::{
     FINE, FINE_TOKENS, PLAIN, Tokens, regroup, used_len, write_context_map, write_histograms,
@@ -715,7 +715,10 @@ impl<'a> Frame<'a> {
         for c in 0..3 {
             let step = self.ch[c].dc_step(self.blocks());
             let dcq = 255.0f32 * 8.0 / step;
-            lfg.f16((1.0f32 / dcq) * 128.0);
+            // Written in 11 bits. For what makes the brightness, upward: cut
+            // off, white paper came out a little darker than white.
+            let up = c == 1 || self.rgb;
+            lfg.f16(round_to_f16((1.0f32 / dcq) * 128.0, up));
         }
         lfg.put(2, 3); // global scale 65536: unit quantizer
         lfg.put(16, 65536 - 8193);
