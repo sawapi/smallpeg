@@ -1,6 +1,7 @@
 //! The frame: block contexts, coefficient orders, and the sections of the
 //! codestream.
 
+use crate::decode::is_rgb;
 use crate::error::Error;
 use crate::math::log2;
 use std::borrow::Cow;
@@ -318,6 +319,11 @@ struct Chan<'a> {
     bw: usize,
     /// Quantization table in natural order.
     q: [u16; 64],
+    /// What is added to each DC. JPEG samples are coded less 128, which
+    /// the YCbCr of JPEG XL takes for granted but its RGB does not. Whole
+    /// steps, rounded down: a decoder that rebuilds the JPEG takes off
+    /// just that.
+    dc_add: i32,
 }
 
 impl Chan<'_> {
@@ -328,15 +334,43 @@ impl Chan<'_> {
             None => &ZERO,
         }
     }
+
+    /// The DC of block `i` as it is stored.
+    fn dc(&self, i: usize) -> i32 {
+        self.blk(i)[0] as i32 + self.dc_add
+    }
+
+    /// The size of a DC step in the image, which need not be the JPEG's: a
+    /// decoder that rebuilds the JPEG has its tables for that. What was
+    /// rounded off `dc_add` would darken all of an RGB image, by 3 of 255
+    /// levels where a step is 40, so its steps are a little larger: as
+    /// much as brings its first `n` blocks closest to what they were.
+    fn dc_step(&self, n: usize) -> f32 {
+        let q = self.q[0] as f64;
+        if self.dc_add == 0 {
+            return q as f32;
+        }
+        let (mut ss, mut st) = (0f64, 0f64);
+        for i in 0..n {
+            let stored = self.dc(i) as f64;
+            ss += stored * stored;
+            st += stored * (self.blk(i)[0] as f64 * q + 1024.0);
+        }
+        // At most what gives the middle level.
+        let most = 1024.0 / self.dc_add as f64;
+        (if ss > 0.0 { st / ss } else { q }).clamp(q, most) as f32
+    }
 }
 
 pub(super) struct Frame<'a> {
     pub(super) width: usize,
     pub(super) height: usize,
-    /// Channels in JPEG XL order: Cb, Y, Cr. A grayscale image is its
+    /// Channels in JPEG XL order: Cb, Y, Cr, or R, G, B of an RGB-coded
+    /// JPEG, where G plays the part of luma. A grayscale image is its
     /// one component as Y, with empty chroma of the same shape.
     ch: [Chan<'a>; 3],
     gray: bool,
+    rgb: bool,
     up: [u32; 3],
     xblocks: usize,
     yblocks: usize,
@@ -369,17 +403,21 @@ impl<'a> Frame<'a> {
     /// rebuilding the JPEG writes them back.
     pub(super) fn new(p: &'a Parsed, gray_hv: (usize, usize)) -> Result<Self, Error> {
         let gray = p.comps.len() == 1;
-        if !gray {
-            if p.comps.len() != 3 || p.adobe == Some(0) {
-                return Err(Error::Unsupported);
-            }
-            if !p.jfif && p.adobe.is_none() && p.ids == *b"RGB" {
-                return Err(Error::Unsupported);
-            }
+        if !gray && p.comps.len() != 3 {
+            return Err(Error::Unsupported);
+        }
+        let rgb = !gray && is_rgb(p);
+        // Only a YCbCr frame can have subsampled channels.
+        if rgb && p.comps.iter().any(|c| (c.h, c.v) != (1, 1)) {
+            return Err(Error::Unsupported);
         }
         const HS: [usize; 4] = [0, 1, 1, 0];
         const VS: [usize; 4] = [0, 1, 0, 1];
-        let jpeg_of = if gray { [0usize; 3] } else { [1, 0, 2] };
+        let jpeg_of = match (gray, rgb) {
+            (true, _) => [0usize; 3],
+            (_, true) => [0, 1, 2],
+            _ => [1, 0, 2],
+        };
         let mut up = [0u32; 3];
         for c in 0..3 {
             let j = &p.comps[jpeg_of[c]];
@@ -442,12 +480,22 @@ impl<'a> Frame<'a> {
                 // The block grid must be the one JPEG XL derives.
                 return Err(Error::Damaged);
             };
+            let dc_add = if rgb { 1024 / q[0] as i32 } else { 0 };
+            // The frame says that 16 bits are enough.
+            if rgb
+                && j.blocks
+                    .iter()
+                    .any(|b| b[0] as i32 + dc_add > i16::MAX as i32)
+            {
+                return Err(Error::Unsupported);
+            }
             chans.push(Chan {
                 hs,
                 vs,
                 blocks,
                 bw,
                 q,
+                dc_add,
             });
         }
         let ch: [Chan<'a>; 3] = chans.try_into().ok().ok_or(Error::Damaged)?;
@@ -456,6 +504,7 @@ impl<'a> Frame<'a> {
             height,
             ch,
             gray,
+            rgb,
             up,
             xblocks,
             yblocks,
@@ -474,13 +523,15 @@ impl<'a> Frame<'a> {
     /// The codestream. `free` is how many threads it may use, looked at
     /// again before each stage that uses them; the output is the same for
     /// any number. `from_luma` codes chroma less a part of luma (see
-    /// `cfl`), which only a 4:4:4 image can have.
+    /// `cfl`), which only a 4:4:4 image can have; an RGB one always does
+    /// where that rounds nothing.
     pub(super) fn encode(&self, meta: &Meta, from_luma: bool, free: &AtomicUsize) -> Vec<u8> {
-        let cfl: Option<Cfl> = if from_luma && !self.gray && self.is444() {
+        let cfl: Option<Cfl> = if (from_luma || self.rgb) && !self.gray && self.is444() {
             let [cb, y, cr] = &self.ch;
             cfl::choose(
                 (self.xblocks, self.yblocks),
                 [&cb.q, &y.q, &cr.q],
+                !from_luma,
                 free.load(Ordering::Relaxed),
                 |c, bx, by| self.ch[c].blk(by * self.ch[c].bw + bx),
             )
@@ -533,7 +584,7 @@ impl<'a> Frame<'a> {
                 let mut v = Vec::with_capacity(w * h);
                 for y in 0..h {
                     for x in 0..w {
-                        v.push(ch.blk((y0 + y) * ch.bw + x0 + x)[0] as i32);
+                        v.push(ch.dc((y0 + y) * ch.bw + x0 + x));
                     }
                 }
                 planes.push((v, w, h));
@@ -662,7 +713,8 @@ impl<'a> Frame<'a> {
         let mut lfg = Bits::default();
         lfg.bit(false); // LF dequantization: custom
         for c in 0..3 {
-            let dcq = 255.0f32 * 8.0 / self.ch[c].q[0] as f32;
+            let step = self.ch[c].dc_step(self.blocks());
+            let dcq = 255.0f32 * 8.0 / step;
             lfg.f16((1.0f32 / dcq) * 128.0);
         }
         lfg.put(2, 3); // global scale 65536: unit quantizer
@@ -673,7 +725,7 @@ impl<'a> Frame<'a> {
         let mut luma_dc = Vec::new();
         for y in 0..self.yblocks >> luma.vs {
             for x in 0..self.xblocks >> luma.hs {
-                luma_dc.push(luma.blk(y * luma.bw + x)[0]);
+                luma_dc.push(luma.dc(y * luma.bw + x) as i16);
             }
         }
         let fine = fine_thresholds(&luma_dc);
@@ -745,9 +797,8 @@ impl<'a> Frame<'a> {
                         let coefs: [i16; 64] = std::array::from_fn(|k| blk[order[k] & 63]);
                         let nonzeros =
                             coefs[1..].iter().map(|&v| (v != 0) as u8).sum::<u8>() as usize;
-                        let dc =
-                            luma.blk(((oy + by) >> luma.vs) * luma.bw + ((ox + bx) >> luma.hs))[0];
-                        let at = (c * 8 + fb.bucket(dc as i32)) as u8;
+                        let dc = luma.dc(((oy + by) >> luma.vs) * luma.bw + ((ox + bx) >> luma.hs));
+                        let at = (c * 8 + fb.bucket(dc)) as u8;
                         buf[0] =
                             AcToken::new(nonzero_context(predicted, 0, 1), at, nonzeros as u32);
                         let mut len = 1;
@@ -807,7 +858,7 @@ impl<'a> Frame<'a> {
             _ => 0, // no such bucket
         });
         bctx.write(&mut lfg);
-        lfg.bit(false); // color correlation: none for the whole frame (YCbCr)
+        lfg.bit(false); // color correlation: none for the whole frame
         lfg.put(2, 0);
         lfg.put(16, 0);
         lfg.put(16, 0);
@@ -982,9 +1033,11 @@ impl<'a> Frame<'a> {
         // Adaptive LF smoothing only at 4:4:4, as for other JPEG
         // recompression.
         w.u64(if self.is444() { 0 } else { 0x80 });
-        w.bit(true); // YCbCr
-        for &u in &self.up {
-            w.put(2, u as u64);
+        w.bit(!self.rgb); // YCbCr
+        if !self.rgb {
+            for &u in &self.up {
+                w.put(2, u as u64);
+            }
         }
         w.put(2, 0); // no upsampling
         w.put(2, 0); // one pass

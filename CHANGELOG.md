@@ -10,6 +10,9 @@ entries before it record development that preceded publication.
   luma: 22 colored slides, screens and documents by 10% together, up to
   27%; photographs hardly at all. The JPEG can be rebuilt byte for byte as
   before, but the image a viewer shows gets slightly different colors.
+- JPEGs coded as RGB instead of YCbCr are converted to JPEG XL too, if
+  they have no subsampling. They shrink far more than others do: slides,
+  screens and photographs came out 31 to 84% smaller.
 
 ## 0.22.0
 
