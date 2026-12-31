@@ -408,6 +408,12 @@ look.
   to rebuild the JPEG file itself. A few hundred bytes for most files,
   plus whatever the file holds beyond the image and that metadata, such
   as data after the end of the image.
+- `chromaFromLuma` (option, default false): predict chroma from luma, for
+  smaller files from full-color (4:4:4) JPEGs. Colored
+  slides, screens and documents shrink by up to about a quarter, photos
+  hardly change, other JPEGs not at all. The original JPEG can be rebuilt
+  as without it, but the image a viewer shows is no longer exactly the
+  JPEG's: colors change slightly, mostly along edges.
 - `reconstruction` (in the result): whether that data is there. False
   when the option is off, and when the format cannot describe the file
   (for example one that changes its restart interval between scans); the

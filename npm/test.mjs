@@ -293,6 +293,14 @@ function runJxl(lib, name) {
   // Options left out, null or undefined mean the defaults.
   assert.deepEqual(lib.toJxl(jpeg, null), out);
   assert.deepEqual(lib.toJxl(jpeg, { reconstruction: undefined }), out);
+  // Chroma from luma: a smaller file for an image of few colors at 4:4:4.
+  const bars = new Uint8Array(width * height * 3).fill(250);
+  for (let i = 0; i < width * height; i++) if ((i % width) % 5 < 2) bars.set([200, 30, 40], i * 3);
+  const slide = node.encode({ data: bars, width, height }, { quality: 92, fullColor: true });
+  const [plain, smaller] = [false, true].map((chromaFromLuma) => lib.toJxl(slide, { chromaFromLuma }));
+  assert.deepEqual(plain, lib.toJxl(slide), `${name}: off by default`);
+  assert.ok(smaller.reconstruction && smaller.data.length < plain.data.length, `${name}: chroma from luma`);
+  assert.throws(() => lib.toJxl(slide, { chromaFromLuma: "yes" }), { name: "TypeError", message: /^smallpeg: chromaFromLuma/ });
   // The bytes are the caller's own: a whole buffer, not a view into memory.
   assert.equal(out.data.byteOffset, 0);
   assert.equal(out.data.buffer.byteLength, out.data.length);

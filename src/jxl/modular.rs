@@ -7,6 +7,7 @@ use super::entropy::Tokens;
 pub(super) const PRED_ZERO: u32 = 0;
 pub(super) const PRED_GRADIENT: u32 = 5;
 pub(super) const PRED_WEIGHTED: u32 = 6;
+pub(super) const PROP_CHANNEL: u32 = 0;
 pub(super) const PROP_STREAM: u32 = 1;
 pub(super) const PROP_WP: u32 = 15;
 

@@ -8,14 +8,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::Meta;
 use super::bits::{Bits, ceil_log2, pack_signed};
+use super::cfl::{self, Cfl, TILE};
 use super::entropy::{
     FINE, FINE_TOKENS, PLAIN, Tokens, regroup, used_len, write_context_map, write_histograms,
     write_histograms_of,
 };
 use super::icc::write_icc;
 use super::modular::{
-    Node, PRED_GRADIENT, PRED_WEIGHTED, PRED_ZERO, PROP_STREAM, PROP_WP, Tree, dc_tree,
-    modular_header, split, stream_tokens,
+    Node, PRED_GRADIENT, PRED_WEIGHTED, PRED_ZERO, PROP_CHANNEL, PROP_STREAM, PROP_WP, Tree,
+    dc_tree, modular_header, split, stream_tokens,
 };
 use crate::optimize::Parsed;
 use crate::parallel::workers;
@@ -472,8 +473,38 @@ impl<'a> Frame<'a> {
 
     /// The codestream. `free` is how many threads it may use, looked at
     /// again before each stage that uses them; the output is the same for
-    /// any number.
-    pub(super) fn encode(&self, meta: &Meta, free: &AtomicUsize) -> Vec<u8> {
+    /// any number. `from_luma` codes chroma less a part of luma (see
+    /// `cfl`), which only a 4:4:4 image can have.
+    pub(super) fn encode(&self, meta: &Meta, from_luma: bool, free: &AtomicUsize) -> Vec<u8> {
+        let cfl: Option<Cfl> = if from_luma && !self.gray && self.is444() {
+            let [cb, y, cr] = &self.ch;
+            cfl::choose(
+                (self.xblocks, self.yblocks),
+                [&cb.q, &y.q, &cr.q],
+                free.load(Ordering::Relaxed),
+                |c, bx, by| self.ch[c].blk(by * self.ch[c].bw + bx),
+            )
+        } else {
+            None
+        };
+        // The coefficients of channel `c` at a block of its own grid, in
+        // `buf` where they are not the JPEG's.
+        fn coded<'b>(
+            f: &'b Frame,
+            cfl: &Option<Cfl>,
+            (c, bx, by): (usize, usize, usize),
+            buf: &'b mut [i16; 64],
+        ) -> &'b [i16; 64] {
+            let ch = &f.ch[c];
+            let blk = ch.blk(by * ch.bw + bx);
+            match cfl {
+                Some(cfl) if c != 1 => {
+                    let luma = f.ch[1].blk(by * f.ch[1].bw + bx);
+                    cfl.take_off(c == 2, (bx, by), luma, blk, buf)
+                }
+                _ => blk,
+            }
+        }
         let mut w = Bits::default();
         self.headers(&mut w, meta);
         self.frame_header(&mut w);
@@ -548,7 +579,18 @@ impl<'a> Frame<'a> {
                 Node::Leaf {
                     pred: PRED_GRADIENT,
                 },
-                Node::Leaf { pred: PRED_ZERO },
+                match cfl {
+                    // The first two channels are the factors.
+                    Some(_) => split(
+                        PROP_CHANNEL,
+                        1,
+                        Node::Leaf { pred: PRED_ZERO },
+                        Node::Leaf {
+                            pred: PRED_GRADIENT,
+                        },
+                    ),
+                    None => Node::Leaf { pred: PRED_ZERO },
+                },
             ),
             dc_tree(&mut samples, 6),
         ));
@@ -571,14 +613,36 @@ impl<'a> Frame<'a> {
                     .collect(),
             );
             // Chroma-from-luma maps, block types and quant field, smoothing:
-            // all zero (no CfL, DCT8 everywhere, unit quantizer), so one
-            // token over and over: their leaf predicts zero.
-            let (cw, chh) = (bw.div_ceil(8), bh.div_ceil(8));
+            // all zero (DCT8 everywhere, unit quantizer) but for the maps
+            // when they are used, so one token over and over: their leaf
+            // predicts zero.
+            let (cw, chh) = (bw.div_ceil(TILE), bh.div_ceil(TILE));
+            let stream = 1 + 2 * n + g as i32;
+            let mut factors = Tokens::new();
+            let mut zeros = 3 * bw * bh;
+            if let Some(cfl) = &cfl {
+                let (x0, y0) = ((g % lf_x) * 256 / TILE, (g / lf_x) * 256 / TILE);
+                let maps = [0, 1].map(|m| -> Vec<i32> {
+                    (y0..y0 + chh)
+                        .flat_map(|y| &cfl.maps[m][y * cfl.tiles_x + x0..][..cw])
+                        .map(|&f| f as i32)
+                        .collect()
+                });
+                let chans = [(&maps[0][..], cw, chh), (&maps[1][..], cw, chh)];
+                stream_tokens(&tree, stream as u32, &chans, &mut factors, None);
+            } else {
+                zeros += 2 * cw * chh;
+            }
             props = [0i32; 16];
-            props[PROP_STREAM as usize] = 1 + 2 * n + g as i32;
+            props[PROP_CHANNEL as usize] = 2;
+            props[PROP_STREAM as usize] = stream;
             let (pred, ctx) = tree.leaf(&props);
             debug_assert_eq!(pred, PRED_ZERO);
-            meta_tokens.push(std::iter::repeat_n((ctx, 0u32), 2 * cw * chh + 3 * bw * bh));
+            meta_tokens.push(
+                factors
+                    .into_iter()
+                    .chain(std::iter::repeat_n((ctx, 0u32), zeros)),
+            );
         }
         let mut qt = Vec::with_capacity(192);
         for c in 0..3 {
@@ -625,9 +689,10 @@ impl<'a> Frame<'a> {
             // Counted in the order the blocks have them, which the compiler
             // turns into vector code.
             let mut by_zz = [0u32; 64];
+            let mut buf = [0i16; 64];
             for y in 0..self.yblocks >> ch.vs {
                 for x in 0..self.xblocks >> ch.hs {
-                    let blk = ch.blk(y * ch.bw + x);
+                    let blk = coded(self, &cfl, (c, x, y), &mut buf);
                     for (z, &v) in by_zz.iter_mut().zip(blk) {
                         *z += (v == 0) as u32;
                     }
@@ -654,6 +719,7 @@ impl<'a> Frame<'a> {
         // takes those of one block at a time.
         let group = |g: usize, each: &mut dyn FnMut(&[AcToken])| {
             let mut buf = [AcToken(0); 64];
+            let mut less = [0i16; 64];
             let (ox, oy) = ((g % groups_x) * 32, (g / groups_x) * 32);
             let (gw, gh) = ((self.xblocks - ox).min(32), (self.yblocks - oy).min(32));
             let mut nz = [[0u8; 32]; 3];
@@ -672,7 +738,8 @@ impl<'a> Frame<'a> {
                         } else {
                             (nz[c][sbx] as usize + nz[c][sbx - 1] as usize).div_ceil(2)
                         };
-                        let blk = ch.blk(((oy >> ch.vs) + sby) * ch.bw + (ox >> ch.hs) + sbx);
+                        let at = (c, (ox >> ch.hs) + sbx, (oy >> ch.vs) + sby);
+                        let blk = coded(self, &cfl, at, &mut less);
                         let order = &orders[c];
                         // (All below 64; the mask spares a check for each.)
                         let coefs: [i16; 64] = std::array::from_fn(|k| blk[order[k] & 63]);
@@ -740,7 +807,7 @@ impl<'a> Frame<'a> {
             _ => 0, // no such bucket
         });
         bctx.write(&mut lfg);
-        lfg.bit(false); // color correlation: none (YCbCr)
+        lfg.bit(false); // color correlation: none for the whole frame (YCbCr)
         lfg.put(2, 0);
         lfg.put(16, 0);
         lfg.put(16, 0);
