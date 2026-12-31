@@ -16,6 +16,15 @@ export interface JxlOptions {
    * same, but the file it came from cannot be had back.
    */
   reconstruction?: boolean | undefined;
+  /**
+   * Predict chroma from luma, for smaller files from JPEGs without chroma
+   * subsampling (4:4:4): colored slides, screens and documents shrink by
+   * up to about a quarter, photos hardly change, other JPEGs not at all.
+   * Default false. The original JPEG can be rebuilt as without it, but
+   * the image a viewer shows gets slightly different colors, mostly
+   * along edges.
+   */
+  chromaFromLuma?: boolean | undefined;
 }
 
 /** What `toJxl` returns. */
@@ -37,7 +46,7 @@ interface GlueJxl {
 }
 // Property (not method) syntax, so parameters are compared strictly.
 export interface JxlBindings {
-  to_jxl: (jpeg: Uint8Array, reconstruction: boolean) => GlueJxl | undefined;
+  to_jxl: (jpeg: Uint8Array, reconstruction: boolean, chroma_from_luma: boolean) => GlueJxl | undefined;
   why_not: (jpeg: Uint8Array) => number;
 }
 
@@ -66,16 +75,22 @@ export interface JxlApi {
  */
 const MAX_JPEG_BYTES: typeof MAX_JXL_INPUT = 536_870_912; // 512 MiB
 
+/** A boolean option, or its default when it is left out. */
+function flag(name: string, value: unknown, fallback: boolean): boolean {
+  if (value === undefined) return fallback;
+  if (typeof value !== "boolean") throw new TypeError(`smallpeg: ${name} must be a boolean, got ${show(value)}`);
+  return value;
+}
+
 export function makeJxlApi(glue: JxlBindings, ensureReady: () => void = () => {}): JxlApi {
   function toJxl(jpeg: Uint8Array, options?: JxlOptions): JxlOutput | undefined {
     ensureReady();
     const input = jpegBytes(jpeg);
-    const want: unknown = opts(options).reconstruction;
-    if (want !== undefined && typeof want !== "boolean") {
-      throw new TypeError(`smallpeg: reconstruction must be a boolean, got ${show(want)}`);
-    }
+    const { reconstruction, chromaFromLuma } = opts(options);
+    const rebuild = flag("reconstruction", reconstruction, true);
+    const predict = flag("chromaFromLuma", chromaFromLuma, false);
     if (input.length > MAX_JPEG_BYTES) return undefined;
-    const out = glue.to_jxl(input, want ?? true);
+    const out = glue.to_jxl(input, rebuild, predict);
     if (!out) return undefined;
     let result: JxlOutput;
     try {

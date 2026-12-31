@@ -179,7 +179,7 @@ const jpeg = await smallpeg.encode(pixels, { quality: 80 });
 | `fitWithin(width, height, maxWidth, maxHeight)` | `[width, height]` that fits |
 | `init(wasm?)`, `initSync(bytes)` | Load the WebAssembly module (browser build; no-ops in Node) |
 | `createWorker({ wasm? })` (from `/worker`) | The functions above returning promises, run in a Web Worker; `ready`, `terminate()` |
-| `toJxl(jpeg, { reconstruction })` (from `/jxl`) | `{ data, reconstruction }`: the JPEG as JPEG XL with the same image, or `undefined` |
+| `toJxl(jpeg, { reconstruction, chromaFromLuma })` (from `/jxl`) | `{ data, reconstruction }`: the JPEG as JPEG XL with the same image, or `undefined` |
 | `whyNot(jpeg, "toJxl")` (from `/jxl`) | Why `toJxl` returned `undefined`, as above |
 | `createWorker({ wasm? })` (from `/jxl/worker`) | `toJxl` and `whyNot` returning promises, run in a Web Worker; `ready`, `terminate()` |
 

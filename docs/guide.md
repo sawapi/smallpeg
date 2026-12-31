@@ -179,6 +179,13 @@ if let Ok(out) = smallpeg::jpeg_to_jxl(&jpeg) {
 }
 ```
 
+JPEGs without chroma subsampling (4:4:4) can come out smaller still with
+`JxlOptions::chroma_from_luma(true)`, which predicts chroma from luma:
+colored slides, screens and documents by up to about a quarter, photos
+hardly at all. The original JPEG can be rebuilt as without it, but the
+image a viewer shows is then no longer exactly the JPEG's: colors change
+slightly, mostly along edges. So it is off by default.
+
 Not converted:
 
 - CMYK and RGB-coded JPEGs, and 4:1:1 and other chroma subsampling than

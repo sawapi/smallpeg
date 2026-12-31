@@ -96,7 +96,7 @@ web.encode(rgb, { quality: 75 });
 // smallpeg/jxl: its own entry points; the result says whether the JPEG
 // can be rebuilt.
 await initJxl();
-const jxlOptions: JxlOptions = { reconstruction: false };
+const jxlOptions: JxlOptions = { reconstruction: false, chromaFromLuma: true };
 const jxl: JxlOutput | undefined = toJxl(jpeg, jxlOptions);
 if (jxl) {
   const file: JxlBytes = jxl.data;
@@ -108,6 +108,8 @@ if (jxl) {
 const sureJxl: JxlOutput = toJxl(jpeg);
 // @ts-expect-error reconstruction is a boolean
 toJxl(jpeg, { reconstruction: 1 });
+// @ts-expect-error chromaFromLuma is a boolean
+toJxl(jpeg, { chromaFromLuma: "yes" });
 // @ts-expect-error the option goes in an object
 toJxl(jpeg, false);
 await jxlWeb.init("https://example.com/smallpeg_jxl_wasm_bg.wasm");

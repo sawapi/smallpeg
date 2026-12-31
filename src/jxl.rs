@@ -6,7 +6,8 @@
 //! JPEG XL VarDCT frame (8x8 DCT blocks, the JPEG's own quantization
 //! tables, YCbCr and the JPEG's chroma subsampling; a grayscale image is
 //! luma with empty chroma), so the image decodes
-//! to what the JPEG holds, with no generation loss. Only the entropy
+//! to what the JPEG holds, with no generation loss (but for a rounding
+//! of chroma if it is predicted from luma, see `cfl`). Only the entropy
 //! coding changes. Reconstruction data (`recon`) lets a decoder write the
 //! JPEG file itself back.
 //!
@@ -18,6 +19,7 @@ use crate::parallel;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod bits;
+mod cfl;
 mod entropy;
 mod frame;
 mod icc;
@@ -70,7 +72,8 @@ use frame::Frame;
 /// the end.
 ///
 /// Needs the `jxl` feature. The bytes of the file may change in any
-/// release, as better ways to code it are found; the image does not.
+/// release, as better ways to code it are found; the image does not
+/// (but see [`JxlOptions::chroma_from_luma`], off by default).
 pub fn jpeg_to_jxl(data: &[u8]) -> Result<JxlOutput, Error> {
     jpeg_to_jxl_with(data, &JxlOptions::default())
 }
@@ -123,6 +126,18 @@ pub struct JxlOptions {
     /// the available cores up to 8, and 1 starts none. Small images use
     /// fewer. The output is the same for any count.
     pub threads: usize,
+    /// Predict chroma from luma, for smaller files from JPEGs without
+    /// chroma subsampling (4:4:4). Default false. Colored slides, screens
+    /// and documents shrink by up to about a quarter; photos hardly
+    /// change, and other JPEGs not at all. It takes a little longer.
+    ///
+    /// The original JPEG can be rebuilt byte for byte as without it. But
+    /// the image is no longer exactly the JPEG's: a viewer showing the
+    /// JPEG XL file gets slightly different colors, mostly along edges, as
+    /// each chroma coefficient can end up to half a quantizer step away.
+    /// Without [`reconstruction`](JxlOptions::reconstruction) that image
+    /// is all there is.
+    pub chroma_from_luma: bool,
 }
 
 impl Default for JxlOptions {
@@ -131,6 +146,7 @@ impl Default for JxlOptions {
             limits: Limits::default(),
             reconstruction: true,
             threads: 0,
+            chroma_from_luma: false,
         }
     }
 }
@@ -153,6 +169,12 @@ impl JxlOptions {
         self.threads = n;
         self
     }
+
+    /// Set [`chroma_from_luma`](JxlOptions::chroma_from_luma).
+    pub fn chroma_from_luma(mut self, on: bool) -> Self {
+        self.chroma_from_luma = on;
+        self
+    }
 }
 
 /// [`jpeg_to_jxl`] with options.
@@ -164,7 +186,10 @@ pub fn jpeg_to_jxl_with(data: &[u8], options: &JxlOptions) -> Result<JxlOutput, 
     let rebuild = || recon::data(data, &p, &meta);
     let hv = frame::gray_sampling(data, &p);
     let (jbrd, codestream) = if !options.reconstruction {
-        (None, f.encode(&meta, &AtomicUsize::new(threads)))
+        (
+            None,
+            f.encode(&meta, options.chroma_from_luma, &AtomicUsize::new(threads)),
+        )
     } else if p.comps.len() == 1 && hv != (1, 1) {
         // A grayscale JPEG whose frame header has other sampling factors
         // than 1x1 needs them in the frame for a decoder to write them
@@ -176,7 +201,10 @@ pub fn jpeg_to_jxl_with(data: &[u8], options: &JxlOptions) -> Result<JxlOutput, 
                 Err(_) => jbrd = None,
             }
         }
-        (jbrd, f.encode(&meta, &AtomicUsize::new(threads)))
+        (
+            jbrd,
+            f.encode(&meta, options.chroma_from_luma, &AtomicUsize::new(threads)),
+        )
     } else {
         // Side by side; the frame gets the other thread when it is done.
         let free = AtomicUsize::new(threads.saturating_sub(1).max(1));
@@ -187,7 +215,7 @@ pub fn jpeg_to_jxl_with(data: &[u8], options: &JxlOptions) -> Result<JxlOutput, 
                 free.store(threads, Ordering::Relaxed);
                 jbrd
             },
-            || f.encode(&meta, &free),
+            || f.encode(&meta, options.chroma_from_luma, &free),
         )
     };
     let level = codestream_level(
@@ -361,6 +389,51 @@ mod tests {
                 fnv(&out.data)
             });
             assert_eq!(got, [with, without], "{name}: {got:#018x?}");
+        }
+    }
+
+    /// Colored bars and text-like cells, whose chroma follows luma.
+    fn slide(sampling: crate::Sampling) -> Vec<u8> {
+        let (w, h) = (600u32, 400u32);
+        let rgb: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let (x, y) = (i % w, i / w);
+                let on = (x / 3 * 7 + y / 4 * 5 + x * y / 90) % 3 == 0;
+                match (on, x / 200) {
+                    (false, _) => [250, 250, 245],
+                    (_, 0) => [200, 30, 40],
+                    (_, 1) => [20, 60, 180],
+                    _ => [30, 140, 60],
+                }
+            })
+            .collect();
+        let e = crate::Encoder::new(92).sampling(sampling);
+        e.encode_rgb(&rgb, w, h)
+    }
+
+    #[test]
+    fn chroma_from_luma_is_for_444_and_smaller() {
+        use crate::Sampling::{S420, S444};
+        let of = |j: &[u8], on: bool, threads: usize| {
+            let o = JxlOptions::default().chroma_from_luma(on).threads(threads);
+            jpeg_to_jxl_with(j, &o).unwrap()
+        };
+        let full = slide(S444);
+        let (off, on) = (of(&full, false, 1), of(&full, true, 1));
+        assert!(off == jpeg_to_jxl(&full).unwrap(), "off by default");
+        assert!(on.reconstruction);
+        let (a, b) = (off.data.len(), on.data.len());
+        assert!(b * 100 < a * 90, "{a} -> {b}");
+        for t in [2, 3, 8] {
+            assert!(on == of(&full, true, t), "differs at {t} threads");
+        }
+        // Nothing to predict, or not possible: the same file.
+        let half = slide(S420);
+        let gray = crate::Encoder::new(80).encode_gray(&[90; 64 * 64], 64, 64);
+        let flat = crate::Encoder::new(80).sampling(S444);
+        let flat = flat.encode_rgb(&[90; 64 * 64 * 3], 64, 64);
+        for j in [&half, &gray, &flat] {
+            assert!(of(j, false, 1) == of(j, true, 1));
         }
     }
 

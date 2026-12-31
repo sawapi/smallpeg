@@ -5,6 +5,12 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+- `JxlOptions::chroma_from_luma` (`chromaFromLuma` on npm), off by default,
+  makes JPEG XL files of 4:4:4 JPEGs smaller by predicting chroma from
+  luma: 22 colored slides, screens and documents by 10% together, up to
+  27%; photographs hardly at all. The JPEG can be rebuilt byte for byte as
+  before, but the image a viewer shows gets slightly different colors.
+
 ## 0.22.0
 
 JPEG XL conversion is no longer experimental, and its files are smaller.
