@@ -73,7 +73,7 @@ pub fn decode_jpeg_with(jpeg: &[u8], limits: &Limits) -> Result<DecodedImage, Er
 }
 
 /// Whether three components are RGB as they are; see [`decode_jpeg`].
-fn is_rgb(p: &Parsed) -> bool {
+pub(crate) fn is_rgb(p: &Parsed) -> bool {
     !p.jfif
         && match p.adobe {
             Some(t) => t == 0,

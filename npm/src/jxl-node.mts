@@ -24,7 +24,7 @@ export type { Bytes, JxlOptions, JxlOutput, Reason } from "./jxl-core.mjs";
 /**
  * Recompress a JPEG as JPEG XL without changing its coefficients: the
  * image is the same, and a photo's file about 10% smaller. Color and
- * grayscale JPEGs; `undefined` for CMYK and RGB-coded files, frames over
+ * grayscale JPEGs; `undefined` for CMYK files, frames over
  * 100 megapixels, files over 512 MB, and input this cannot read
  * ({@link whyNot} says which). The color profile, Exif and XMP carry over.
  *

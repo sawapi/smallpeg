@@ -390,8 +390,9 @@ if (out) {
 ### `toJxl(jpeg, options?)`
 
 Returns `{ data, reconstruction }`, or `undefined` for a file it cannot
-convert: CMYK and RGB-coded JPEGs, chroma subsampling other than 4:4:4,
-4:2:2, 4:4:0 and 4:2:0 (such as 4:1:1), a quantization table with a zero in
+convert: CMYK JPEGs, chroma subsampling other than 4:4:4,
+4:2:2, 4:4:0 and 4:2:0 (such as 4:1:1), or any in a JPEG that is coded as
+RGB instead of the usual YCbCr, a quantization table with a zero in
 it, over 100 megapixels or 128 scans, files over 512 MB, and input it
 cannot read. Color and grayscale JPEGs,
 baseline and progressive. The JPEG's coefficients are

@@ -4,9 +4,9 @@
 //!
 //! The JPEG's quantized DCT coefficients are stored as they are in a
 //! JPEG XL VarDCT frame (8x8 DCT blocks, the JPEG's own quantization
-//! tables, YCbCr and the JPEG's chroma subsampling; a grayscale image is
-//! luma with empty chroma), so the image decodes
-//! to what the JPEG holds, with no generation loss (but for a rounding
+//! tables, YCbCr and the JPEG's chroma subsampling, or RGB if the JPEG is
+//! coded so; a grayscale image is luma with empty chroma), so the image
+//! decodes to what the JPEG holds, with no generation loss (but for a rounding
 //! of chroma if it is predicted from luma, see `cfl`). Only the entropy
 //! coding changes. Reconstruction data (`recon`) lets a decoder write the
 //! JPEG file itself back.
@@ -28,10 +28,10 @@ mod recon;
 
 use frame::Frame;
 
-/// Recompress a baseline or progressive JPEG, YCbCr or grayscale, as
+/// Recompress a baseline or progressive JPEG, color or grayscale, as
 /// JPEG XL without changing its coefficients. An [`Error`] for files this
-/// cannot carry over (CMYK, RGB-coded JPEGs, sampling factors other than
-/// 1 and 2, a zero in a quantization table).
+/// cannot carry over (CMYK, sampling factors other than 1 and 2, or other
+/// than 1 if it is coded as RGB, a zero in a quantization table).
 ///
 /// The file also holds what a JPEG XL decoder needs to write the
 /// original JPEG back, byte for byte, when the format can describe it:
@@ -690,7 +690,8 @@ mod tests {
     }
 
     /// Components may have any ids, which say nothing about the image
-    /// except for "RGB" without a JFIF segment.
+    /// except for "RGB" without a JFIF segment: those are coded as RGB,
+    /// which JPEG XL can only have at full resolution.
     #[test]
     fn component_ids_do_not_matter() {
         // `jpeg` with other ids in its frame and scan headers.
@@ -723,19 +724,25 @@ mod tests {
         }
         let rgb: Vec<u8> = (0..40 * 24 * 3).map(|i| (i * 7 % 256) as u8).collect();
         for progressive in [false, true] {
-            let enc = crate::Encoder::new(85).progressive(progressive);
-            let jpeg = enc.encode_rgb(&rgb, 40, 24);
-            assert_eq!(&jpeg[6..11], b"JFIF\0");
-            for ids in [[0, 1, 2], [1, 34, 35], [10, 20, 30], *b"YCc", *b"RGB"] {
-                for jfif in [true, false] {
-                    let other = with_ids(&jpeg, ids, jfif);
-                    let out = jpeg_to_jxl(&other);
-                    if ids == *b"RGB" && !jfif {
-                        assert!(out.is_err(), "RGB-coded");
-                        continue;
+            for sampling in [crate::Sampling::S420, crate::Sampling::S444] {
+                let enc = crate::Encoder::new(85).progressive(progressive);
+                let jpeg = enc.sampling(sampling).encode_rgb(&rgb, 40, 24);
+                let ycc = jpeg_to_jxl(&jpeg).unwrap();
+                assert_eq!(&jpeg[6..11], b"JFIF\0");
+                for ids in [[0, 1, 2], [1, 34, 35], [10, 20, 30], *b"YCc", *b"RGB"] {
+                    for jfif in [true, false] {
+                        let other = with_ids(&jpeg, ids, jfif);
+                        let out = jpeg_to_jxl(&other);
+                        let rgb = ids == *b"RGB" && !jfif;
+                        if rgb && sampling == crate::Sampling::S420 {
+                            assert_eq!(out, Err(Error::Unsupported));
+                            continue;
+                        }
+                        let out = out.unwrap_or_else(|_| panic!("{ids:?} {jfif}"));
+                        assert!(out.reconstruction, "{ids:?} {jfif}");
+                        let image = |d: &[u8]| boxes(d, "image").last().unwrap().1.to_vec();
+                        assert_eq!(image(&out.data) != image(&ycc.data), rgb, "{ids:?} {jfif}");
                     }
-                    let out = out.unwrap_or_else(|_| panic!("{ids:?} {jfif}"));
-                    assert!(out.reconstruction, "{ids:?} {jfif}");
                 }
             }
         }

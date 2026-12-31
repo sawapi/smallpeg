@@ -6,6 +6,11 @@
 //! rebuilds the JPEG rounds alike and gets the coefficient back; one that
 //! makes the image adds the product as it is, so that chroma coefficient
 //! ends up to half a quantizer step away from the JPEG's.
+//!
+//! In an RGB-coded JPEG green stands for luma, and wherever the image is
+//! gray, red and blue are the same as it. If they have the same quantizer
+//! too, or one that divides it, a factor of 1 rounds nothing: that one is
+//! used without being asked for.
 
 use crate::math::log2;
 use crate::parallel::workers;
@@ -67,13 +72,20 @@ fn scales(luma: &[u16; 64], chroma: &[u16; 64]) -> Vec<Option<Scales>> {
 
 /// Chooses the factors of a 4:4:4 frame of `size` blocks. `block` gives a
 /// block of Cb, Y or Cr (0 to 2) by its place, in zigzag order, and `q`
-/// their quantizers in natural order. None when no tile gains from one.
+/// their quantizers in natural order. With `exact` the only factor is 1,
+/// where it rounds nothing. None when no tile gains from one.
 pub(super) fn choose<'a>(
     size: (usize, usize),
     q: [&[u16; 64]; 3],
+    exact: bool,
     threads: usize,
     block: impl Fn(usize, usize, usize) -> &'a [i16; 64] + Sync,
 ) -> Option<Cfl> {
+    let rounds = |c: usize| (1..64).any(|k| !q[1][k].is_multiple_of(q[c][k]));
+    let skip = [exact && rounds(0), exact && rounds(2)];
+    if skip == [true; 2] {
+        return None;
+    }
     let (tiles_x, tiles_y) = (size.0.div_ceil(TILE), size.1.div_ceil(TILE));
     let scales = [scales(q[1], q[0]), scales(q[1], q[2])];
     // About the bits a coefficient takes, in 1/16 bit.
@@ -88,7 +100,7 @@ pub(super) fn choose<'a>(
         // Place, luma and chroma where luma is not zero.
         let mut pairs: Vec<(u8, i16, i16)> = Vec::new();
         let across = |n: usize, t: usize| t * TILE..((t + 1) * TILE).min(n);
-        for (i, row) in row.iter_mut().enumerate() {
+        for (i, row) in row.iter_mut().enumerate().filter(|r| !skip[r.0]) {
             for (tx, to) in row.iter_mut().enumerate() {
                 pairs.clear();
                 for y in across(size.1, ty) {
@@ -101,7 +113,7 @@ pub(super) fn choose<'a>(
                         }
                     }
                 }
-                *to = best_factor(&pairs, &scales[i], &cost);
+                *to = best_factor(&pairs, &scales[i], &cost, exact);
             }
         }
         rows.push((ty, row));
@@ -120,8 +132,13 @@ pub(super) fn choose<'a>(
 }
 
 /// The factor with the fewest estimated bits, looked for around the one
-/// with the least squared error.
-fn best_factor(pairs: &[(u8, i16, i16)], scales: &[Option<Scales>], cost: &[u16]) -> i8 {
+/// with the least squared error; with `exact`, 1 (`STEPS`) or 0.
+fn best_factor(
+    pairs: &[(u8, i16, i16)],
+    scales: &[Option<Scales>],
+    cost: &[u16],
+    exact: bool,
+) -> i8 {
     let Some(unit) = &scales[(128 + STEPS) as usize] else {
         return 0;
     };
@@ -151,6 +168,9 @@ fn best_factor(pairs: &[(u8, i16, i16)], scales: &[Option<Scales>], cost: &[u16]
     let guess = (STEPS as f64 * yc as f64 / yy as f64).clamp(-128.0, 127.0) as i32;
     let none = bits(0);
     let mut best = (0, none.saturating_sub(FACTOR_COST));
+    if exact {
+        return if bits(STEPS) < best.1 { STEPS as i8 } else { 0 };
+    }
     // Most tiles of a photo: far from a gain, so none is looked for.
     if bits(guess) > none + none / 64 {
         return 0;
@@ -211,7 +231,7 @@ mod tests {
             _ => part(luma[k], scale[k]) as i16,
         });
         let zero = [0i16; 64];
-        let cfl = choose((9, 1), [&q; 3], 1, |c, x, _| match (c, x) {
+        let cfl = choose((9, 1), [&q; 3], false, 1, |c, x, _| match (c, x) {
             (1, 0..8) => &luma,
             (0, 0..8) => &chroma,
             _ => &zero,
@@ -228,6 +248,27 @@ mod tests {
     }
 
     #[test]
+    fn exact_is_only_a_factor_of_one_that_rounds_nothing() {
+        let green: [i16; 64] = std::array::from_fn(|k| ((k * 37 + 11) % 101) as i16 - 50);
+        let double = green.map(|v| v * 2);
+        let of = |q: [&[u16; 64]; 3], other: &[i16; 64]| {
+            choose((8, 8), q, true, 1, |c, _, _| match c {
+                1 => &green,
+                _ => other,
+            })
+        };
+        let (q, half, odd) = ([10u16; 64], [5u16; 64], [7u16; 64]);
+        assert_eq!(of([&q; 3], &green).unwrap().maps, [[84], [84]]);
+        // Half the step: twice the coefficient. Red's steps do not divide.
+        let cfl = of([&odd, &q, &half], &double).unwrap();
+        assert_eq!(cfl.maps, [[0], [84]]);
+        let mut buf = [0; 64];
+        let left = cfl.take_off(true, (7, 7), &green, &double, &mut buf);
+        assert_eq!(left[1..], [0; 63]);
+        assert!(of([&odd, &q, &odd], &green).is_none());
+    }
+
+    #[test]
     fn factors_that_could_overflow_are_not_used() {
         // 16-bit tables at their extremes: a ratio of 65535 and its inverse.
         let (fine, coarse) = ([1u16; 64], [u16::MAX; 64]);
@@ -238,6 +279,6 @@ mod tests {
             assert!((i16::MIN as i64 * *s as i64).abs() + (HALF as i64) <= i32::MAX as i64);
         }
         let all = [i16::MAX; 64];
-        assert!(choose((8, 8), [&fine, &coarse, &fine], 1, |_, _, _| &all).is_none());
+        assert!(choose((8, 8), [&fine, &coarse, &fine], false, 1, |_, _, _| &all).is_none());
     }
 }

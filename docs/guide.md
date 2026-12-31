@@ -188,8 +188,9 @@ slightly, mostly along edges. So it is off by default.
 
 Not converted:
 
-- CMYK and RGB-coded JPEGs, and 4:1:1 and other chroma subsampling than
-  4:4:4, 4:2:2, 4:4:0 and 4:2:0 (`Error::Unsupported`)
+- CMYK JPEGs, 4:1:1 and other chroma subsampling than 4:4:4, 4:2:2, 4:4:0
+  and 4:2:0, and any subsampling in a JPEG that is coded as RGB instead of
+  the usual YCbCr (`Error::Unsupported`)
 - kinds of JPEG the rest of the crate does not read either, such as
   arithmetic-coded and lossless ones (`Error::Unsupported`)
 - a quantization table with a zero in it, which JPEG XL has no way to
@@ -200,8 +201,10 @@ Not converted:
 Chrome 155, Firefox 158 and Safari 17 and later display JPEG XL. smallpeg
 writes it but does not read it: getting the JPEG back takes a JPEG XL
 decoder that can rebuild JPEG files. The bytes of the output may change in
-any release; the image does not. From JavaScript it is `smallpeg/jxl`
-([npm-api.md](npm-api.md#jpeg-xl)).
+any release; the image does not. (A JPEG coded as RGB can show slightly
+lighter or darker at low quality, as JPEG XL rounds its middle level to a
+whole step; the JPEG can be rebuilt all the same.) From JavaScript it is
+`smallpeg/jxl` ([npm-api.md](npm-api.md#jpeg-xl)).
 
 ## Threads
 
