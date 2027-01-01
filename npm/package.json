@@ -45,6 +45,24 @@
       "types": "./dist/jxl-worker.d.mts",
       "default": "./dist/jxl-worker.mjs"
     },
+    "./from-jxl": {
+      "node": {
+        "types": "./dist/from-jxl-node.d.mts",
+        "default": "./dist/from-jxl-node.mjs"
+      },
+      "default": {
+        "types": "./dist/from-jxl-web.d.mts",
+        "default": "./dist/from-jxl-web.mjs"
+      }
+    },
+    "./from-jxl/web": {
+      "types": "./dist/from-jxl-web.d.mts",
+      "default": "./dist/from-jxl-web.mjs"
+    },
+    "./from-jxl/worker": {
+      "types": "./dist/from-jxl-worker.d.mts",
+      "default": "./dist/from-jxl-worker.mjs"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -55,6 +73,8 @@
     "web",
     "jxl-node",
     "jxl-web",
+    "from-jxl-node",
+    "from-jxl-web",
     "LICENSE-MIT",
     "LICENSE-APACHE",
     "THIRD_PARTY.md"
@@ -88,10 +108,11 @@
   "author": "sawapi",
   "sideEffects": [
     "./dist/worker-main.mjs",
-    "./dist/jxl-worker-main.mjs"
+    "./dist/jxl-worker-main.mjs",
+    "./dist/from-jxl-worker-main.mjs"
   ],
   "scripts": {
-    "prepack": "node -e \"for (const f of ['dist/core.mjs','dist/core.d.mts','dist/node.mjs','dist/node.d.mts','dist/web.mjs','dist/web.d.mts','dist/worker.mjs','dist/worker.d.mts','dist/worker-main.mjs','dist/protocol.mjs','dist/protocol.d.mts','dist/load.mjs','dist/jxl-core.mjs','dist/jxl-core.d.mts','dist/jxl-node.mjs','dist/jxl-node.d.mts','dist/jxl-web.mjs','dist/jxl-web.d.mts','dist/worker-start.mjs','dist/worker-start.d.mts','dist/jxl-worker.mjs','dist/jxl-worker.d.mts','dist/jxl-worker-main.mjs','web/smallpeg_wasm_bg.wasm','jxl-web/smallpeg_jxl_wasm_bg.wasm','node/smallpeg_wasm.js','web/smallpeg_wasm.js','jxl-node/smallpeg_jxl_wasm.js','jxl-web/smallpeg_jxl_wasm.js','LICENSE-MIT','LICENSE-APACHE','THIRD_PARTY.md']) require('fs').accessSync(f)\" || (cd .. && ./npm/build.sh)",
+    "prepack": "node -e \"for (const f of ['dist/core.mjs','dist/core.d.mts','dist/node.mjs','dist/node.d.mts','dist/web.mjs','dist/web.d.mts','dist/worker.mjs','dist/worker.d.mts','dist/worker-main.mjs','dist/protocol.mjs','dist/protocol.d.mts','dist/load.mjs','dist/jxl-core.mjs','dist/jxl-core.d.mts','dist/jxl-node.mjs','dist/jxl-node.d.mts','dist/jxl-web.mjs','dist/jxl-web.d.mts','dist/worker-start.mjs','dist/worker-start.d.mts','dist/jxl-worker.mjs','dist/jxl-worker.d.mts','dist/jxl-worker-main.mjs','web/smallpeg_wasm_bg.wasm','jxl-web/smallpeg_jxl_wasm_bg.wasm','node/smallpeg_wasm.js','web/smallpeg_wasm.js','jxl-node/smallpeg_jxl_wasm.js','jxl-web/smallpeg_jxl_wasm.js','LICENSE-MIT','LICENSE-APACHE','THIRD_PARTY.md','dist/from-jxl-core.mjs','dist/from-jxl-core.d.mts','dist/from-jxl-node.mjs','dist/from-jxl-node.d.mts','dist/from-jxl-web.mjs','dist/from-jxl-web.d.mts','dist/from-jxl-worker.mjs','dist/from-jxl-worker.d.mts','dist/from-jxl-worker-main.mjs','from-jxl-web/smallpeg_from_jxl_wasm_bg.wasm','from-jxl-node/smallpeg_from_jxl_wasm.js','from-jxl-web/smallpeg_from_jxl_wasm.js']) require('fs').accessSync(f)\" || (cd .. && ./npm/build.sh)",
     "test": "node test.mjs && node test-cli.mjs && tsc -p test-types.tsconfig.json && tsc -p test-types-node.tsconfig.json && tsc -p test-types-bundler.tsconfig.json"
   },
   "devDependencies": {

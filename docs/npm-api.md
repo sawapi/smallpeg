@@ -8,6 +8,7 @@ function's documentation shows up in editors.
 ```sh
 npx smallpeg <in.jpg> -o <out.jpg> [options]
 npx smallpeg <in.jpg> -o <out.jxl>
+npx smallpeg <in.jxl> -o <out.jpg>
 ```
 
 Without options this is [`optimize`](#optimizejpeg-options): the pixels and
@@ -26,6 +27,11 @@ instead, as [`toJxl`](#tojxljpeg-options) does. The image stays as it is, so
 the options above are refused. The names of other common image formats,
 such as `.png`, are refused too; any other name gets a JPEG.
 
+When the input is a JPEG XL file, whatever its name, the command writes the
+original JPEG back byte for byte, as [`fromJxl`](#fromjxljxl) does. That
+too takes none of the options, and only files that smallpeg made from a
+JPEG.
+
 `-` in place of a file is standard input or output; the line that reports
 the sizes then goes to standard error. Standard output is always a JPEG.
 
@@ -41,6 +47,8 @@ file. The command exits with 1 and a message on standard error if it fails.
 | `"smallpeg/worker"` | Browsers and bundlers: the same functions run in a Web Worker ([below](#in-a-web-worker)) |
 | `"smallpeg/jxl"`, `"smallpeg/jxl/web"` | JPEG to JPEG XL ([below](#jpeg-xl)), with a `.wasm` file of its own |
 | `"smallpeg/jxl/worker"` | That conversion run in a Web Worker ([below](#jpeg-xl-in-a-web-worker)), in browsers and bundlers |
+| `"smallpeg/from-jxl"`, `"smallpeg/from-jxl/web"` | The original JPEG back from such a file ([below](#the-jpeg-back)), with a `.wasm` file of its own |
+| `"smallpeg/from-jxl/worker"` | That run in a Web Worker, in browsers and bundlers |
 
 The first two export the same functions. The browser build has to load its `.wasm`
 file before use:
@@ -333,9 +341,10 @@ smallpeg.terminate(); // when done
   the worker scripts nor copy the `.wasm` files, and the worker then
   fails to start. Build the worker scripts as entry points of their own,
   named exactly `worker-main.mjs` (and `jxl-worker-main.mjs` for
-  `"smallpeg/jxl/worker"`), without a hash, and copy
-  `web/smallpeg_wasm_bg.wasm` (and `jxl-web/smallpeg_jxl_wasm_bg.wasm`)
-  from the package. Each is looked up beside the output file that holds
+  `"smallpeg/jxl/worker"`, `from-jxl-worker-main.mjs` for
+  `"smallpeg/from-jxl/worker"`), without a hash, and copy
+  `web/smallpeg_wasm_bg.wasm` (and `jxl-web/smallpeg_jxl_wasm_bg.wasm`,
+  `from-jxl-web/smallpeg_from_jxl_wasm_bg.wasm`) from the package. Each is looked up beside the output file that holds
   the package code naming it: your bundle, or with code splitting
   whichever chunk that code went into (search the output for the file
   name). Passing where the `.wasm` files are as `wasm` (and to `init` on
@@ -368,9 +377,8 @@ smallpeg.terminate(); // when done
 ## JPEG XL
 
 `smallpeg/jxl` recompresses a JPEG as JPEG XL without changing the image.
-Chrome 155, Firefox 158 and Safari 17 and later display the result. The
-package writes JPEG XL but does not read it: getting the JPEG back takes a
-JPEG XL decoder that can rebuild JPEG files. The bytes of the output may
+Chrome 155, Firefox 158 and Safari 17 and later display the result, and
+[`smallpeg/from-jxl`](#the-jpeg-back) gets the JPEG back from it. The bytes of the output may
 change in any release; the image does not. (A JPEG coded as RGB instead of
 the usual YCbCr can show slightly lighter or darker at low quality, clearly
 so at the very lowest; the JPEG can be rebuilt all the same.)
@@ -383,8 +391,8 @@ const out = toJxl(jpeg);
 if (out) {
   // out.data is the JPEG XL file.
   if (out.reconstruction) {
-    // A JPEG XL decoder can write the original JPEG back from it, byte
-    // for byte, so the JPEG need not be kept.
+    // fromJxl, or a JPEG XL decoder that can rebuild JPEG files, gets the
+    // original JPEG back from it, byte for byte.
   }
 }
 ```
@@ -482,6 +490,53 @@ same kinds of source (for `jxl-web/smallpeg_jxl_wasm_bg.wasm`), and a
 call that traps stops the worker, which can then be replaced where a page
 would have to be reloaded. `toJxl` refuses a JPEG over the 512 MB limit
 without copying it to the worker.
+
+### The JPEG back
+
+`smallpeg/from-jxl` gets the original JPEG back from a JPEG XL file that
+`toJxl` made, byte for byte:
+
+```js
+import { fromJxl, init, whyNot } from "smallpeg/from-jxl";
+
+await init(); // in the browser; does nothing in Node
+const jpeg = fromJxl(jxl);
+if (!jpeg) console.log(whyNot(jxl, "fromJxl"));
+```
+
+It is an entry point of its own, with a smaller `.wasm` file
+(`from-jxl-web/smallpeg_from_jxl_wasm_bg.wasm`), so a page that only makes
+JPEG XL files does not load it, nor the other way round. To load it only
+when someone asks for the JPEG, use `await import("smallpeg/from-jxl")`.
+
+#### `fromJxl(jxl)`
+
+Returns the JPEG's bytes, or `undefined` for a file it cannot get one from.
+It reads files made by any version since 0.16.0 whose `reconstruction` was
+true. It is not a general JPEG XL decoder: most files from other programs
+are refused, even ones made from a JPEG, and so are files over 100
+megapixels, 128 scans or 512 MB.
+
+The file has no checksum for the JPEG. Most damage gives `undefined`, but
+some changes the JPEG unnoticed; before deleting the only copy of a JPEG,
+compare what `fromJxl` returns with it.
+
+It takes about 3 bytes of memory per pixel, 6 for full-color (4:4:4)
+images, besides the two files: a 24-megapixel photo needs about 100 MB,
+and the worst cases at the limits about 2 GB. As with `toJxl`, a module
+keeps the memory its largest call took.
+
+#### `whyNot(jxl, "fromJxl")`
+
+Why `fromJxl` returned `undefined`: `"not-jxl"`, `"damaged"`,
+`"unsupported"` (it holds no JPEG, or another program made it) or
+`"too-large"`. More may be added.
+
+#### In a Web Worker
+
+`createWorker` from `"smallpeg/from-jxl/worker"` returns `fromJxl` and
+`whyNot` as functions that return promises, with `ready` and `terminate()`,
+as [above](#jpeg-xl-in-a-web-worker).
 
 ## Example: shrink a photo for upload
 

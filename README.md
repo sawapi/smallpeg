@@ -42,6 +42,7 @@ cargo add smallpeg      # Rust
 npm install smallpeg    # Node and the browser
 npx smallpeg photo.jpg -o smaller.jpg    # or straight from the command line
 npx smallpeg photo.jpg -o photo.jxl      # the same, as JPEG XL
+npx smallpeg photo.jxl -o photo.jpg      # and the original JPEG back
 ```
 
 The npm package has its own [README](https://github.com/sawapi/smallpeg/blob/main/npm/README.md)
@@ -90,8 +91,8 @@ fn main() -> std::io::Result<()> {
 ```
 
 Convert a JPEG to JPEG XL. The image is the same, a photo comes out about
-10% smaller than the optimized JPEG, and a JPEG XL decoder can write the
-original file back byte for byte when `reconstruction` is true. Chrome 155,
+10% smaller than the optimized JPEG, and `jxl_to_jpeg` gives the original
+file back byte for byte when `reconstruction` is true. Chrome 155,
 Firefox 158 and Safari 17 and later display it. This needs
 `cargo add smallpeg --features jxl`:
 
@@ -116,8 +117,9 @@ fn main() -> std::io::Result<()> {
   trellis quantization and per-image Huffman tables.
 - **Optimize** an existing JPEG losslessly: same pixels, fewer bytes.
 - **Recompress as JPEG XL** (the `jxl` feature and
-  `smallpeg/jxl` on npm): the same image in a smaller file, from which a
-  JPEG XL decoder can write the original JPEG back byte for byte.
+  `smallpeg/jxl` on npm): the same image in a smaller file. smallpeg, or
+  another JPEG XL decoder that can rebuild JPEG files, gets the original
+  JPEG back from it byte for byte.
 - **Turn upright** a phone photo by its EXIF orientation, losslessly.
 - **Strip metadata** such as EXIF and GPS position, keeping the color
   profile and orientation.

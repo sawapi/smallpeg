@@ -28,8 +28,9 @@ export type { Bytes, JxlOptions, JxlOutput, Reason } from "./jxl-core.mjs";
  * 100 megapixels, files over 512 MB, and input this cannot read
  * ({@link whyNot} says which). The color profile, Exif and XMP carry over.
  *
- * `reconstruction` in the result says whether a JPEG XL decoder can write
- * the original JPEG file back from it byte for byte.
+ * `reconstruction` in the result says whether `fromJxl` of
+ * `smallpeg/from-jxl`, or another JPEG XL decoder, can write the original
+ * JPEG file back from it byte for byte.
  *
  * The bytes of the file may change in any release; the image does not.
  *

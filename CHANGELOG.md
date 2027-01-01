@@ -5,6 +5,22 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+The original JPEG can be had back from the JPEG XL files smallpeg makes,
+without another program. Nothing that worked before needs a change.
+
+- `jxl_to_jpeg` gives the original JPEG back, byte for byte, from a file
+  `jpeg_to_jxl` wrote in any version since 0.16.0, if it has the
+  reconstruction data (it does unless that was turned off or the format
+  could not describe the JPEG). Most JPEG XL files from other programs are
+  refused: it is not a general JPEG XL decoder. `jxl_to_jpeg_with` takes
+  `Limits`.
+- On npm it is `fromJxl` from the new entry point `smallpeg/from-jxl`, with
+  a `.wasm` file of its own, and `smallpeg/from-jxl/worker` runs it in a Web
+  Worker.
+- The command does it too: `npx smallpeg photo.jxl -o photo.jpg`.
+- New `Error::NotJxl`, only from those functions. The messages of the other
+  errors say "file" and "image" instead of "JPEG".
+
 ## 0.23.0
 
 JPEG XL conversion takes JPEGs coded as RGB too, and has an option for
