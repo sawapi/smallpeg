@@ -7,4 +7,5 @@
 
 mod bits;
 mod entropy;
+mod frame;
 mod modular;
