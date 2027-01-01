@@ -26,10 +26,7 @@ const MAX_COEFFICIENT: i32 = 4095;
 pub(in crate::jxl) struct Image {
     pub(in crate::jxl) width: usize,
     pub(in crate::jxl) height: usize,
-    pub(in crate::jxl) orientation: u8,
     pub(in crate::jxl) icc: Option<Vec<u8>>,
-    /// The components are R, G and B.
-    pub(in crate::jxl) rgb: bool,
     /// The components in the JPEG's order: one, or three.
     pub(in crate::jxl) comps: Vec<Plane>,
 }
@@ -51,7 +48,6 @@ pub(in crate::jxl) struct Plane {
 pub(in crate::jxl) fn read_codestream(d: &[u8], limits: &Limits) -> Result<Image, Error> {
     let mut r = BitReader::new(d);
     let head = Header::read(&mut r, limits)?;
-    let orientation = head.orientation;
     let icc = if head.icc {
         Some(read_icc(&mut r)?)
     } else {
@@ -82,9 +78,7 @@ pub(in crate::jxl) fn read_codestream(d: &[u8], limits: &Limits) -> Result<Image
     Ok(Image {
         width: head.width,
         height: head.height,
-        orientation,
         icc,
-        rgb: frame.rgb,
         comps,
     })
 }
@@ -92,7 +86,6 @@ pub(in crate::jxl) fn read_codestream(d: &[u8], limits: &Limits) -> Result<Image
 struct Header {
     width: usize,
     height: usize,
-    orientation: u8,
     gray: bool,
     icc: bool,
 }
@@ -113,9 +106,8 @@ impl Header {
         }
         r.expect(1, 0)?; // metadata not all default
         let extra = r.bit();
-        let mut orientation = 1;
         if extra {
-            orientation = 1 + r.bits(3) as u8;
+            r.bits(3); // the orientation, which the JPEG's Exif has
             r.expect(3, 0)?; // no intrinsic size, preview, animation
         }
         r.expect(3, 0)?; // integer samples of 8 bits
@@ -146,7 +138,6 @@ impl Header {
         Ok(Header {
             width,
             height,
-            orientation,
             gray,
             icc,
         })
@@ -701,7 +692,7 @@ mod tests {
                         let d = codestream(&jpeg, from_luma);
                         let image = read_codestream(&d, &limits).unwrap();
                         same(&image, &p);
-                        assert!(!image.rgb && image.icc.is_none() && image.orientation == 1);
+                        assert!(image.icc.is_none());
                     }
                 }
             }

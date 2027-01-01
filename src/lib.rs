@@ -145,7 +145,9 @@ pub use cmyk::{AdobeTransform, CmykImage, decode_cmyk, decode_cmyk_with};
 pub use decode::{DecodedImage, decode_jpeg, decode_jpeg_with};
 pub use error::Error;
 #[cfg(feature = "jxl")]
-pub use jxl::{JxlOptions, JxlOutput, jpeg_to_jxl, jpeg_to_jxl_with};
+pub use jxl::{
+    JxlOptions, JxlOutput, jpeg_to_jxl, jpeg_to_jxl_with, jxl_to_jpeg, jxl_to_jpeg_with,
+};
 pub use meta::{apply_orientation, jpeg_icc_profile, strip_metadata};
 pub use optimize::{
     JpegInfo, Limits, jpeg_info, optimize_jpeg, optimize_jpeg_baseline,

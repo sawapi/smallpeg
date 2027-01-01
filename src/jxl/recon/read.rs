@@ -6,7 +6,7 @@ use crate::jxl::frame::{gray_sampling, sampling_mode};
 use crate::optimize::Parsed;
 
 /// Most markers a box can list.
-const MAX_MARKERS: usize = 16384;
+pub(super) const MAX_MARKERS: usize = 16384;
 /// Longest data after the end of image a box can carry.
 const MAX_TAIL: usize = 4_260_096;
 /// Symbols of a DC code: the magnitude categories 0 to 11.

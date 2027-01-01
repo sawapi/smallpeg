@@ -31,23 +31,38 @@ impl Code {
     }
 }
 
-/// The file being written again, held against the original: nothing is
-/// kept, only whether every byte so far was the same.
+/// The file being written again: held against the original, where nothing
+/// is kept, only whether every byte so far was the same; or kept.
 pub(super) struct Out<'a> {
-    pub(super) d: &'a [u8],
-    pub(super) pos: usize,
-    pub(super) same: bool,
+    d: &'a [u8],
+    pos: usize,
+    /// So far it is the file, or can be one.
+    same: bool,
     /// Entropy-coded bits not yet making a byte.
-    pub(super) acc: u64,
-    pub(super) n: u32,
-    /// Tests keep the bytes instead, to make files from changed data.
-    #[cfg(test)]
-    pub(super) kept: Option<Vec<u8>>,
+    acc: u64,
+    n: u32,
+    kept: Option<Vec<u8>>,
 }
 
 impl Out<'_> {
+    /// To write the file, of about `size` bytes.
+    pub(super) fn keeping(size: usize) -> Self {
+        Out {
+            d: &[],
+            pos: 0,
+            same: true,
+            acc: 0,
+            n: 0,
+            kept: Some(Vec::with_capacity(size)),
+        }
+    }
+
+    /// The file written.
+    pub(super) fn kept(self) -> Vec<u8> {
+        self.kept.unwrap_or_default()
+    }
+
     fn bytes(&mut self, b: &[u8]) {
-        #[cfg(test)]
         if let Some(kept) = &mut self.kept {
             kept.extend_from_slice(b);
             return;
@@ -56,18 +71,42 @@ impl Out<'_> {
         self.pos += b.len();
     }
 
+    /// At most 32 bits.
+    #[inline(always)]
     fn put(&mut self, count: u32, bits: u32) {
+        // Fewer than 32 wait.
         self.acc = (self.acc << count) | bits as u64;
         self.n += count;
+        if self.n >= 32 {
+            self.four();
+        }
+    }
+
+    /// Writes the first four of the bytes that wait.
+    fn four(&mut self) {
+        self.n -= 32;
+        let b = ((self.acc >> self.n) as u32).to_be_bytes();
+        if b.contains(&0xFF) {
+            b.iter().for_each(|&b| self.coded(b));
+        } else {
+            self.bytes(&b);
+        }
+    }
+
+    /// Writes the whole bytes that wait, before anything but bits.
+    fn flush(&mut self) {
         while self.n >= 8 {
             self.n -= 8;
-            let b = (self.acc >> self.n) as u8;
-            self.bytes(if b == 0xFF {
-                &[0xFF, 0]
-            } else {
-                std::slice::from_ref(&b)
-            });
+            self.coded((self.acc >> self.n) as u8);
         }
+    }
+
+    fn coded(&mut self, b: u8) {
+        self.bytes(if b == 0xFF {
+            &[0xFF, 0]
+        } else {
+            std::slice::from_ref(&b)
+        });
     }
 
     fn symbol(&mut self, code: &Code, sym: usize) {
@@ -129,7 +168,6 @@ pub(super) fn rebuilds(r: &Recon, d: &[u8], p: &Parsed) -> bool {
         same: true,
         acc: 0,
         n: 0,
-        #[cfg(test)]
         kept: None,
     };
     rebuild(r, p, &mut out) && out.pos == d.len()
@@ -217,6 +255,8 @@ pub(super) fn rebuild(r: &Recon, p: &Parsed, out: &mut Out) -> bool {
                     for &v in table {
                         if q.wide {
                             body.push((v >> 8) as u8);
+                        } else if v > 255 {
+                            return false;
                         }
                         body.push(v as u8);
                     }
@@ -298,7 +338,7 @@ fn rebuild_scan(
     }
     // Ends the bits at a byte with the file's padding, or ones.
     let pad = |out: &mut Out, padding: &mut std::slice::Iter<bool>| {
-        for _ in 0..(8 - out.n) % 8 {
+        for _ in 0..(8 - out.n % 8) % 8 {
             let bit = if r.zero_padding {
                 match padding.next() {
                     Some(&b) => b,
@@ -312,6 +352,7 @@ fn rebuild_scan(
             };
             out.put(1, bit as u32);
         }
+        out.flush();
     };
     let mut pending = Pending::default();
     let mut last_dc = [0i32; 3];

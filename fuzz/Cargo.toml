@@ -24,3 +24,10 @@ path = "fuzz_targets/jpeg_to_jxl.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "jxl_to_jpeg"
+path = "fuzz_targets/jxl_to_jpeg.rs"
+test = false
+doc = false
+bench = false
