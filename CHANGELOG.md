@@ -5,6 +5,12 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+## 0.23.0
+
+JPEG XL conversion takes JPEGs coded as RGB too, and has an option for
+smaller files from colored slides and documents. Nothing that worked before
+needs a change.
+
 - `JxlOptions::chroma_from_luma` (`chromaFromLuma` on npm), off by default,
   makes JPEG XL files of 4:4:4 JPEGs smaller by predicting chroma from
   luma: 22 colored slides, screens and documents by 10% together, up to

@@ -167,7 +167,7 @@ decoder needs to write the original JPEG back byte for byte. With that, a
 JPEG under about 3 KB can come out larger.
 
 ```toml
-smallpeg = { version = "0.22", features = ["jxl"] }
+smallpeg = { version = "0.23", features = ["jxl"] }
 ```
 
 ```rust
@@ -222,5 +222,5 @@ the default number, and `jpeg_to_jxl` for most of its work, with
 `JxlOptions::threads` to set how many. It is not available on `wasm32-unknown-unknown`.
 
 ```toml
-smallpeg = { version = "0.22", features = ["parallel"] }
+smallpeg = { version = "0.23", features = ["parallel"] }
 ```
