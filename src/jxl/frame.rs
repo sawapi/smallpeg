@@ -23,9 +23,9 @@ use crate::optimize::Parsed;
 use crate::parallel::workers;
 use crate::quant::ZIGZAG;
 
-const NON_ZERO_BUCKETS: u32 = 37;
-const ZERO_DENSITY_CONTEXTS: u32 = 458;
-const NUM_ORDERS: usize = 13;
+pub(super) const NON_ZERO_BUCKETS: u32 = 37;
+pub(super) const ZERO_DENSITY_CONTEXTS: u32 = 458;
+pub(super) const NUM_ORDERS: usize = 13;
 /// Contexts within a block context.
 const LOCAL: usize = (NON_ZERO_BUCKETS + ZERO_DENSITY_CONTEXTS) as usize;
 
@@ -96,7 +96,7 @@ impl BlockCtx {
             let t: &[i32] = if c == 1 { &self.thresholds } else { &[] };
             w.put(4, t.len() as u64);
             for &v in t {
-                w.u32(pack_signed(v), [(0, 4), (16, 8), (272, 16), (65808, 32)]);
+                w.u32(pack_signed(v), THRESHOLD_DIST);
             }
         }
         w.put(4, 0); // no quant field thresholds
@@ -286,19 +286,19 @@ fn choose_block_ctx(counts: &Counts, f: usize) -> [usize; 3] {
     best.1
 }
 
-const COEFF_FREQ_CONTEXT: [u32; 64] = [
+pub(super) const COEFF_FREQ_CONTEXT: [u32; 64] = [
     0, 0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 30, 32, 32, 34, 34, 36, 36, 38,
     38, 40, 40, 42, 42, 44, 44, 46, 46, 46, 46, 48, 48, 48, 48, 50, 50, 50, 50, 52, 52, 52, 52, 54,
     54, 54, 54, 56, 56, 56, 56, 58, 58, 58, 58, 60, 60, 60, 60,
 ];
-const COEFF_NUM_NONZERO_CONTEXT: [u32; 64] = [
+pub(super) const COEFF_NUM_NONZERO_CONTEXT: [u32; 64] = [
     0, 0, 62, 124, 124, 186, 186, 186, 186, 246, 246, 246, 246, 304, 304, 304, 304, 304, 304, 304,
     304, 360, 360, 360, 360, 360, 360, 360, 360, 360, 360, 360, 360, 412, 412, 412, 412, 412, 412,
     412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412, 412,
     412, 412, 412, 412, 412, 412,
 ];
 
-fn nonzero_context(predicted: usize, block_ctx: u32, num_ctx: u32) -> u32 {
+pub(super) fn nonzero_context(predicted: usize, block_ctx: u32, num_ctx: u32) -> u32 {
     let b = if predicted < 8 {
         predicted
     } else if predicted < 64 {
@@ -988,11 +988,10 @@ impl<'a> Frame<'a> {
     fn headers(&self, w: &mut Bits, meta: &Meta) {
         w.put(8, 0xFF);
         w.put(8, 0x0A);
-        const SIZE: [(u32, u32); 4] = [(1, 9), (1, 13), (1, 18), (1, 30)];
         w.bit(false); // not a small size
-        w.u32(self.height as u32, SIZE);
+        w.u32(self.height as u32, SIZE_DIST);
         w.put(3, 0); // no aspect ratio shortcut
-        w.u32(self.width as u32, SIZE);
+        w.u32(self.width as u32, SIZE_DIST);
         w.bit(false); // metadata not all default
         let extra = meta.orientation != 1;
         w.bit(extra);
@@ -1061,11 +1060,13 @@ impl<'a> Frame<'a> {
     }
 }
 
-const TOC_DIST: [(u32, u32); 4] = [(0, 10), (1024, 14), (17408, 22), (4211712, 30)];
+pub(super) const SIZE_DIST: [(u32, u32); 4] = [(1, 9), (1, 13), (1, 18), (1, 30)];
+pub(super) const THRESHOLD_DIST: [(u32, u32); 4] = [(0, 4), (16, 8), (272, 16), (65808, 32)];
+pub(super) const TOC_DIST: [(u32, u32); 4] = [(0, 10), (1024, 14), (17408, 22), (4211712, 30)];
 
 /// JPEG XL's natural coefficient order for 8x8 DCT, as coefficient
 /// indices (column * 8 + row of a JPEG block).
-fn natural_order() -> [usize; 64] {
+pub(super) fn natural_order() -> [usize; 64] {
     let mut out = [0usize; 64];
     let mut n = 0;
     for i in 0..8 {
@@ -1093,7 +1094,7 @@ fn natural_order() -> [usize; 64] {
 }
 
 /// The zigzag index in a JPEG block of each JPEG XL coefficient index.
-fn jxl_to_zigzag() -> [usize; 64] {
+pub(super) fn jxl_to_zigzag() -> [usize; 64] {
     let mut inv = [0usize; 64];
     for k in 0..64 {
         inv[ZIGZAG[k]] = k;
@@ -1102,7 +1103,7 @@ fn jxl_to_zigzag() -> [usize; 64] {
 }
 
 /// Context of a coefficient order symbol after `x`.
-fn perm_context(x: u32) -> u32 {
+pub(super) fn perm_context(x: u32) -> u32 {
     ceil_log2(x as usize + 1).min(7)
 }
 

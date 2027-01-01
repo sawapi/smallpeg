@@ -2,6 +2,7 @@
 
 use super::bits::Bits;
 use super::entropy::{FINE, FINE_TOKENS, Tokens, write_histograms_of};
+use crate::Error;
 
 /// Whether a profile says what the colors of an image with `channels`
 /// channels are, in a way decoders can use. For a JPEG they ignore one
@@ -228,9 +229,10 @@ fn stream(icc: &[u8], curves: &[(usize, usize)]) -> Vec<u8> {
     stream
 }
 
-/// A profile's byte stream, entropy coded.
-fn coded(stream: &[u8]) -> Bits {
-    let class = |b: u8| -> (u32, u32) {
+/// The context, of 41, of the byte of the stream after `before`.
+#[inline]
+pub(super) fn context(before: &[u8]) -> u32 {
+    fn class(b: u8) -> (u32, u32) {
         let p1 = match b {
             b'a'..=b'z' | b'A'..=b'Z' => 0,
             b'0'..=b'9' | b'.' | b',' => 1,
@@ -248,15 +250,18 @@ fn coded(stream: &[u8]) -> Bits {
             _ => 4,
         };
         (p1, p2)
-    };
+    }
+    match before {
+        [.., p2, p1] if before.len() > 128 => 1 + class(*p1).0 + 8 * class(*p2).1,
+        _ => 0,
+    }
+}
+
+/// A profile's byte stream, entropy coded.
+fn coded(stream: &[u8]) -> Bits {
     let mut tokens = Tokens::with_capacity(stream.len());
     for (i, &b) in stream.iter().enumerate() {
-        let ctx = if i <= 128 {
-            0
-        } else {
-            1 + class(stream[i - 1]).0 + 8 * class(stream[i - 2]).1
-        };
-        tokens.push((ctx, b as u32));
+        tokens.push((context(&stream[..i]), b as u32));
     }
     let mut w = Bits::default();
     w.u64(stream.len() as u64);
@@ -279,6 +284,70 @@ fn coded(stream: &[u8]) -> Bits {
     let code = write_histograms_of(&mut w, hists);
     code.put_all(&mut w, tokens.iter().copied());
     w
+}
+
+/// The profile that [`stream`] made this of.
+pub(super) fn from_stream(mut s: &[u8]) -> Result<Vec<u8>, Error> {
+    fn varint(s: &mut &[u8]) -> Result<usize, Error> {
+        let mut v = 0;
+        for shift in [0, 7, 14, 21] {
+            let b = *take(s, 1)?.first().unwrap() as usize;
+            v |= (b & 127) << shift;
+            if b < 128 {
+                return Ok(v);
+            }
+        }
+        Err(Error::Damaged)
+    }
+    fn take<'a>(s: &mut &'a [u8], n: usize) -> Result<&'a [u8], Error> {
+        let (part, rest) = s.split_at_checked(n).ok_or(Error::Damaged)?;
+        *s = rest;
+        Ok(part)
+    }
+    let size = varint(&mut s)?;
+    let n = varint(&mut s)?;
+    let (mut commands, mut data) = (take(&mut s, n)?, s);
+    // (All of a profile but this comes from as many bytes of data.)
+    let mut out: Vec<u8> = Vec::with_capacity(data.len());
+    for (i, &b) in take(&mut data, size.min(128))?.iter().enumerate() {
+        out.push(b.wrapping_add(icc_header_prediction(i, size as u32, &out)));
+    }
+    if size > 128 && varint(&mut commands)? != 0 {
+        return Err(Error::Unsupported); // a tag list
+    }
+    while !commands.is_empty() {
+        match varint(&mut commands)? {
+            1 => {
+                let n = varint(&mut commands)?;
+                out.extend_from_slice(take(&mut data, n)?);
+            }
+            4 if out.len() >= 128 => {
+                if varint(&mut commands)? != 1 | 1 << 2 {
+                    return Err(Error::Unsupported);
+                }
+                let n = varint(&mut commands)?;
+                if !n.is_multiple_of(2) {
+                    return Err(Error::Damaged);
+                }
+                let (high, low) = take(&mut data, n)?.split_at(n / 2);
+                for (&high, &low) in high.iter().zip(low) {
+                    let at = |back: usize| {
+                        let p = out.len() - back;
+                        u16::from_be_bytes([out[p], out[p + 1]])
+                    };
+                    let line = at(2).wrapping_mul(2).wrapping_sub(at(4)).to_be_bytes();
+                    out.push(high.wrapping_add(line[0]));
+                    out.push(low.wrapping_add(line[1]));
+                }
+            }
+            _ => return Err(Error::Unsupported),
+        }
+    }
+    if data.is_empty() && out.len() == size {
+        Ok(out)
+    } else {
+        Err(Error::Damaged)
+    }
 }
 
 /// The value JPEG XL predicts for byte `i` of an ICC header.
@@ -311,58 +380,8 @@ fn icc_header_prediction(i: usize, size: u32, h: &[u8]) -> u8 {
 mod tests {
     use super::*;
 
-    /// Rebuilds a profile from its byte stream, as a decoder does.
     fn rebuild(stream: &[u8]) -> Vec<u8> {
-        fn varint(s: &mut &[u8]) -> usize {
-            let (mut v, mut shift) = (0, 0);
-            loop {
-                let b = s[0] as usize;
-                *s = &s[1..];
-                v |= (b & 127) << shift;
-                shift += 7;
-                if b < 128 {
-                    return v;
-                }
-            }
-        }
-        let mut s = stream;
-        let size = varint(&mut s);
-        let n = varint(&mut s);
-        let (mut commands, mut data) = s.split_at(n);
-        let mut out: Vec<u8> = Vec::new();
-        for i in 0..size.min(128) {
-            let guess = icc_header_prediction(i, size as u32, &[&out[..], &[0; 128]].concat());
-            out.push(data[i].wrapping_add(guess));
-        }
-        data = &data[size.min(128)..];
-        if size > 128 {
-            assert_eq!(varint(&mut commands), 0);
-        }
-        while !commands.is_empty() {
-            let command = varint(&mut commands);
-            if command == 4 {
-                assert_eq!(varint(&mut commands), 5);
-            }
-            let n = varint(&mut commands);
-            let (part, rest) = data.split_at(n);
-            data = rest;
-            if command == 1 {
-                out.extend(part);
-                continue;
-            }
-            assert_eq!(command, 4);
-            for i in 0..n / 2 {
-                let at = |back: usize| {
-                    let p = out.len() - back;
-                    u16::from_be_bytes([out[p], out[p + 1]])
-                };
-                let line = at(2).wrapping_mul(2).wrapping_sub(at(4)).to_be_bytes();
-                out.push(part[i].wrapping_add(line[0]));
-                out.push(part[n / 2 + i].wrapping_add(line[1]));
-            }
-        }
-        assert!(data.is_empty() && out.len() == size);
-        out
+        from_stream(stream).unwrap()
     }
 
     #[test]

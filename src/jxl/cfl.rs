@@ -33,7 +33,7 @@ const MAX_SCALE: i64 = 1 << 15;
 const FACTOR_COST: u64 = 24 * 16;
 
 /// The luma scales of one factor for each coefficient, in zigzag order.
-type Scales = [i32; 64];
+pub(super) type Scales = [i32; 64];
 
 pub(super) struct Cfl {
     /// The factors for Cb and Cr by tile, in rows of `tiles_x`.
@@ -45,7 +45,7 @@ pub(super) struct Cfl {
 
 /// The luma to take off a coefficient.
 #[inline(always)]
-fn part(luma: i16, scale: i32) -> i32 {
+pub(super) fn part(luma: i16, scale: i32) -> i32 {
     (luma as i32 * scale + HALF) >> FRAC
 }
 
@@ -53,22 +53,23 @@ fn part(luma: i16, scale: i32) -> i32 {
 /// natural order. The integer steps are those of a decoder that rebuilds
 /// the JPEG, so the rounding is too.
 fn scales(luma: &[u16; 64], chroma: &[u16; 64]) -> Vec<Option<Scales>> {
-    (-128..128i64)
-        .map(|f| {
-            let f = f * (1 << FRAC) / STEPS as i64;
-            let mut out = [0; 64];
-            for (o, &n) in out.iter_mut().zip(&ZIGZAG).skip(1) {
-                let ratio = ((luma[n] as i64) << FRAC) / chroma[n] as i64;
-                // The decoder does this in 32 bits.
-                let scaled = i32::try_from(f * ratio + HALF as i64).ok()? >> FRAC;
-                if scaled.unsigned_abs() as i64 > MAX_SCALE {
-                    return None;
-                }
-                *o = scaled;
-            }
-            Some(out)
-        })
-        .collect()
+    (-128..128).map(|f| scale(luma, chroma, f)).collect()
+}
+
+/// The scales of the factor `f`.
+pub(super) fn scale(luma: &[u16; 64], chroma: &[u16; 64], f: i32) -> Option<Scales> {
+    let f = f as i64 * (1 << FRAC) / STEPS as i64;
+    let mut out = [0; 64];
+    for (o, &n) in out.iter_mut().zip(&ZIGZAG).skip(1) {
+        let ratio = ((luma[n] as i64) << FRAC) / chroma[n] as i64;
+        // The decoder does this in 32 bits.
+        let scaled = i32::try_from(f * ratio + HALF as i64).ok()? >> FRAC;
+        if scaled.unsigned_abs() as i64 > MAX_SCALE {
+            return None;
+        }
+        *o = scaled;
+    }
+    Some(out)
 }
 
 /// Chooses the factors of a 4:4:4 frame of `size` blocks. `block` gives a
