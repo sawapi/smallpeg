@@ -18,6 +18,7 @@ use crate::optimize::Parsed;
 
 mod read;
 mod rebuild;
+pub(super) mod unbox;
 mod write;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -471,19 +472,94 @@ mod tests {
         }
     }
 
+    /// With everything a box can hold, in all three kinds of image.
+    #[test]
+    fn jpegs_come_back_from_the_files() {
+        let mut all = files();
+        let rgb = image(40, 24);
+        for (len, tail) in [(300, 0), (70_000, 300)] {
+            let icc = super::super::icc::test_profile(b"RGB ", len);
+            let mut d = Encoder::new(90)
+                .sampling(Sampling::S444)
+                .icc_profile(&icc)
+                .exif(b"II*\0\x08\0\0\0\0\0\0\0\0\0")
+                .encode_rgb(&rgb, 40, 24);
+            let xmp = b"\xFF\xE1\0\x22http://ns.adobe.com/xap/1.0/\0<x/>";
+            let com = b"\xFF\xFE\0\x05abc\xFF\xFE\0\x02\xFF\xEC\0\x03x\0\0";
+            d.splice(2..2, [&xmp[..3], &[0x23], &xmp[4..], &com[..]].concat());
+            d.extend(vec![7; tail]);
+            all.push(d);
+        }
+        // Single components with other sampling factors, and R, G, B.
+        // (Black and white at the finest quantizer: DC up to the limits,
+        // and far past them in the blocks those factors add.)
+        let halves: Vec<u8> = (0..60 * 41).map(|i| (i % 60 / 30 * 255) as u8).collect();
+        let halves = Encoder::new(100).encode_gray(&halves, 60, 41);
+        for gray in [all[4].clone(), halves] {
+            let sof = (gray.windows(2)).position(|w| w[0] == 0xFF && matches!(w[1], 0xC0 | 0xC2));
+            for hv in [0x12, 0x21, 0x22] {
+                let mut d = gray.clone();
+                d[sof.unwrap() + 11] = hv;
+                all.push(d);
+            }
+        }
+        all.push(crate::jxl::tests::with_ids(&all[2], *b"RGB", false));
+        for (i, d) in all.iter().enumerate() {
+            for on in [false, true] {
+                let options = crate::JxlOptions::default().chroma_from_luma(on);
+                let jxl = crate::jpeg_to_jxl_with(d, &options).unwrap();
+                assert!(jxl.reconstruction, "file {i}");
+                let back = crate::jxl_to_jpeg(&jxl.data);
+                assert!(back.as_ref() == Ok(d), "file {i}: {:?}", back.err());
+            }
+            let p = parsed(d);
+            let b = data(d, &p, &Meta::read(d, &p)).unwrap();
+            // Damage in the box gives an error or another file, no panic.
+            let jxl = crate::jpeg_to_jxl(d).unwrap().data;
+            let at = jxl.windows(b.len()).position(|w| w == b).unwrap();
+            for bit in (0..b.len().min(700) * 8).step_by(1 + b.len() / 100) {
+                let mut bad = jxl.clone();
+                bad[at + bit / 8] ^= 1 << (bit % 8);
+                let _ = crate::jxl_to_jpeg(&bad);
+            }
+            for n in (0..jxl.len()).step_by(1 + jxl.len() / 50) {
+                assert!(crate::jxl_to_jpeg(&jxl[..n]).is_err(), "file {i}: {n}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_has_no_jpeg_in_it_is_refused() {
+        use crate::{Error, JxlOptions, jpeg_to_jxl_with, jxl_to_jpeg, jxl_to_jpeg_with};
+        let d = &files()[3];
+        let jxl = crate::jpeg_to_jxl(d).unwrap().data;
+        for other in [&b""[..], b"GIF89a", &d[..]] {
+            assert_eq!(jxl_to_jpeg(other), Err(Error::NotJxl));
+        }
+        let options = JxlOptions::default().reconstruction(false);
+        let bare = jpeg_to_jxl_with(d, &options).unwrap().data;
+        assert_eq!(jxl_to_jpeg(&bare), Err(Error::Unsupported));
+        // A box of another program's file.
+        let mut other = jxl.clone();
+        other.splice(32..32, *b"\0\0\0\x0CjxlpABCD");
+        assert_eq!(jxl_to_jpeg(&other), Err(Error::Unsupported));
+        let limits = Limits::default();
+        for (limits, ok) in [
+            (limits.max_pixels(150 * 91), true),
+            (limits.max_pixels(150 * 91 - 1), false),
+            (limits.max_scans(1), false),
+        ] {
+            let back = jxl_to_jpeg_with(&jxl, &limits);
+            let want = if ok { Ok(d) } else { Err(Error::TooLarge) };
+            assert!(back.as_ref().map_err(|e| *e) == want);
+        }
+    }
+
     /// The file `r` describes, written as a decoder would (but with more
     /// padding on hand than the file takes).
     fn written(r: &Recon, p: &Parsed) -> Vec<u8> {
-        let mut out = Out {
-            d: &[],
-            pos: 0,
-            same: true,
-            acc: 0,
-            n: 0,
-            kept: Some(Vec::new()),
-        };
+        let mut out = Out::keeping(0);
         rebuild(r, p, &mut out);
-        assert!(out.same);
-        out.kept.unwrap()
+        out.kept()
     }
 }

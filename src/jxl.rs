@@ -24,12 +24,11 @@ mod entropy;
 mod frame;
 mod icc;
 mod modular;
-// Not used yet but by tests: what reads the files back comes in steps.
-#[allow(dead_code)]
 mod read;
 mod recon;
 
 use frame::Frame;
+pub use read::{jxl_to_jpeg, jxl_to_jpeg_with};
 
 /// Recompress a baseline or progressive JPEG, color or grayscale, as
 /// JPEG XL without changing its coefficients. An [`Error`] for files this
@@ -358,7 +357,7 @@ fn container(codestream: &[u8], meta: &Meta, jbrd: Option<&[u8]>, level: u8) -> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::bits::Bits;
     use super::entropy::write_ans_histogram;
     use super::*;
@@ -698,7 +697,7 @@ mod tests {
     }
 
     /// `jpeg` with other ids in its frame and scan headers.
-    fn with_ids(jpeg: &[u8], ids: [u8; 3], jfif: bool) -> Vec<u8> {
+    pub(super) fn with_ids(jpeg: &[u8], ids: [u8; 3], jfif: bool) -> Vec<u8> {
         let mut j = jpeg.to_vec();
         let mut at = 2;
         while at < j.len() - 2 {

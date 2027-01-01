@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-/// Why a function that reads a JPEG refused it.
+/// Why a function that reads a file refused it.
 ///
 /// It says what to tell someone, not what exactly is wrong with the file.
 /// Damage can look like something else: a changed byte can turn a header
@@ -37,15 +37,19 @@ pub enum Error {
     /// The frame or the number of scans is over the
     /// [`Limits`](crate::Limits), or over what this crate can hold.
     TooLarge,
+    /// The data does not start as a JPEG XL file does. Only from the function
+    /// that reads those, `jxl_to_jpeg` of the `jxl` feature.
+    NotJxl,
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Error::NotJpeg => "not a JPEG",
-            Error::Damaged => "damaged or incomplete JPEG",
-            Error::Unsupported => "unsupported kind of JPEG",
-            Error::TooLarge => "JPEG over the size limits",
+            Error::Damaged => "damaged or incomplete file",
+            Error::Unsupported => "unsupported kind of file",
+            Error::TooLarge => "image over the size limits",
+            Error::NotJxl => "not a JPEG XL file",
         })
     }
 }
