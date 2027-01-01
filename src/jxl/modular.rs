@@ -36,15 +36,15 @@ pub(super) fn split(prop: u32, val: i32, left: Node, right: Node) -> Node {
 
 /// The tree in coded (breadth-first) order; leaves number their contexts
 /// in that order.
-enum Flat {
+pub(super) enum Flat {
     Split { prop: u32, val: i32, left: usize },
     Leaf { pred: u32, ctx: u32 },
 }
 
 pub(super) struct Tree {
-    nodes: Vec<Flat>,
+    pub(super) nodes: Vec<Flat>,
     pub(super) leaves: usize,
-    wp: bool,
+    pub(super) wp: bool,
 }
 
 impl Tree {
@@ -127,7 +127,7 @@ impl Tree {
 /// The weighted predictor with default parameters (JPEG XL's "self-
 /// correcting" predictor): four sub-predictors weighted by their recent
 /// errors around the pixel.
-struct Wp {
+pub(super) struct Wp {
     xsize: usize,
     pred_err: [Vec<u32>; 4],
     err: Vec<i32>,
@@ -167,7 +167,7 @@ impl Wp {
     /// Prediction and the tree property (largest recent error nearby).
     /// The default parameters give the two neighbors further out no
     /// weight, so they are not taken.
-    fn predict(&mut self, x: usize, y: usize, n: i64, w: i64, ne: i64) -> (i64, i32) {
+    pub(super) fn predict(&mut self, x: usize, y: usize, near: &Near) -> (i64, i32) {
         const WEIGHTS: [u32; 4] = [0xd, 0xc, 0xc, 0xc];
         let (cur, prev) = self.rows(y);
         let pn = prev + x;
@@ -181,7 +181,7 @@ impl Wp {
             let shift = (63 - (e + 1).leading_zeros() as i32 - 5).max(0);
             wts[i] = 4 + ((WEIGHTS[i] * WP_DIV[(e >> shift) as usize]) >> shift);
         }
-        let (n, w, ne) = (n << 3, w << 3, ne << 3);
+        let (n, w, ne) = (near.top << 3, near.left << 3, near.topright << 3);
         let te_w = if x == 0 {
             0
         } else {
@@ -220,7 +220,7 @@ impl Wp {
         ((pred + 3) >> 3, p as i32)
     }
 
-    fn update(&mut self, v: i64, x: usize, y: usize) {
+    pub(super) fn update(&mut self, v: i64, x: usize, y: usize) {
         let (cur, prev) = self.rows(y);
         let v = v << 3;
         self.err[cur + x] = (self.pred - v) as i32;
@@ -228,6 +228,64 @@ impl Wp {
             let e = (((self.sub[i] - v).abs() + 3) >> 3) as u32;
             self.pred_err[i][cur + x] = e;
             self.pred_err[i][prev + x + 1] = self.pred_err[i][prev + x + 1].wrapping_add(e);
+        }
+    }
+}
+
+/// The values around one of a channel, as the predictors take them.
+pub(super) struct Near {
+    left: i64,
+    top: i64,
+    topleft: i64,
+    topright: i64,
+}
+
+impl Near {
+    /// Around (`x`, `y`) in `v`, which is `w` wide.
+    #[inline(always)]
+    pub(super) fn new(v: &[i32], w: usize, x: usize, y: usize) -> Near {
+        let at = |xx: usize, yy: usize| v[yy * w + xx] as i64;
+        let left = if x > 0 {
+            at(x - 1, y)
+        } else if y > 0 {
+            at(x, y - 1)
+        } else {
+            0
+        };
+        let top = if y > 0 { at(x, y - 1) } else { left };
+        Near {
+            left,
+            top,
+            topleft: if x > 0 && y > 0 {
+                at(x - 1, y - 1)
+            } else {
+                left
+            },
+            topright: if x + 1 < w && y > 0 {
+                at(x + 1, y - 1)
+            } else {
+                top
+            },
+        }
+    }
+
+    /// What the predictor `pred` says, where `weighted` is what the
+    /// weighted one does.
+    #[inline(always)]
+    pub(super) fn guess(&self, pred: u32, weighted: i64) -> i64 {
+        match pred {
+            PRED_ZERO => 0,
+            PRED_GRADIENT => {
+                let (lo, hi) = (self.left.min(self.top), self.left.max(self.top));
+                if self.topleft < lo {
+                    hi
+                } else if self.topleft > hi {
+                    lo
+                } else {
+                    self.left + self.top - self.topleft
+                }
+            }
+            _ => weighted,
         }
     }
 }
@@ -248,28 +306,10 @@ pub(super) fn stream_tokens(
         let mut wp = tree.wp.then(|| Wp::new(w));
         for y in 0..h {
             for x in 0..w {
-                let at = |xx: usize, yy: usize| v[yy * w + xx] as i64;
-                let left = if x > 0 {
-                    at(x - 1, y)
-                } else if y > 0 {
-                    at(x, y - 1)
-                } else {
-                    0
-                };
-                let top = if y > 0 { at(x, y - 1) } else { left };
-                let topleft = if x > 0 && y > 0 {
-                    at(x - 1, y - 1)
-                } else {
-                    left
-                };
-                let topright = if x + 1 < w && y > 0 {
-                    at(x + 1, y - 1)
-                } else {
-                    top
-                };
+                let near = Near::new(v, w, x, y);
                 let mut wp_guess = 0;
                 if let Some(wp) = wp.as_mut() {
-                    let (g, p) = wp.predict(x, y, top, left, topright);
+                    let (g, p) = wp.predict(x, y, &near);
                     wp_guess = g;
                     props[PROP_WP as usize] = p;
                 }
@@ -277,20 +317,7 @@ pub(super) fn stream_tokens(
                     t.push((props[0], props[PROP_WP as usize]));
                 }
                 let (pred, ctx) = tree.leaf(&props);
-                let guess = match pred {
-                    PRED_ZERO => 0,
-                    PRED_GRADIENT => {
-                        let (lo, hi) = (left.min(top), left.max(top));
-                        if topleft < lo {
-                            hi
-                        } else if topleft > hi {
-                            lo
-                        } else {
-                            left + top - topleft
-                        }
-                    }
-                    _ => wp_guess,
-                };
+                let guess = near.guess(pred, wp_guess);
                 let val = v[y * w + x] as i64;
                 out.push((ctx, pack_signed((val - guess) as i32)));
                 if let Some(wp) = wp.as_mut() {

@@ -24,6 +24,9 @@ mod entropy;
 mod frame;
 mod icc;
 mod modular;
+// Not used yet but by tests: what reads the files back comes in steps.
+#[allow(dead_code)]
+mod read;
 mod recon;
 
 use frame::Frame;

@@ -8,9 +8,9 @@ use crate::math::log2;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Split {
     /// Values below two to this are tokens themselves.
-    exponent: u32,
+    pub(super) exponent: u32,
     /// Bits after the leading one that go into the token.
-    msb: u32,
+    pub(super) msb: u32,
 }
 
 impl Split {
@@ -450,6 +450,12 @@ fn canonical(lens: &[u8]) -> Vec<u16> {
         .collect()
 }
 
+/// The order the code lengths of a prefix code's length code come in.
+pub(super) const LENGTH_ORDER: [usize; 18] =
+    [1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+/// The static code for those, 0 to 5: (bits, value).
+pub(super) const LENGTH_CODE: [(u32, u64); 6] = [(2, 0), (4, 7), (3, 3), (2, 2), (2, 1), (4, 15)];
+
 /// Writes one prefix code. `lens` covers the whole alphabet; returns the
 /// lengths actually in effect (a lone symbol takes no bits).
 fn write_prefix_code(w: &mut Bits, lens: &[u8]) -> Vec<u8> {
@@ -477,13 +483,10 @@ fn write_prefix_code(w: &mut Bits, lens: &[u8]) -> Vec<u8> {
             *l = 1;
         }
     }
-    const ORDER: [usize; 18] = [1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15];
-    // The static code for code length code lengths 0..=5: (bits, value).
-    const STATIC: [(u32, u64); 6] = [(2, 0), (4, 7), (3, 3), (2, 2), (2, 1), (4, 15)];
     let mut space = 32i32;
-    for &s in &ORDER {
+    for &s in &LENGTH_ORDER {
         let l = cl_lens[s] as usize;
-        let (nb, v) = STATIC[l];
+        let (nb, v) = LENGTH_CODE[l];
         w.put(nb, v);
         if l > 0 {
             space -= 32 >> l;
@@ -784,7 +787,7 @@ pub(super) fn write_ans_histogram(w: &mut Bits, h: &[u32], log_alpha: u32) -> Ve
 
 /// Static prefix code for the bit lengths of ANS frequencies (and 13, a
 /// repeat marker, unused here): (bits, value).
-const LOGCOUNT_CODE: [(u32, u64); 14] = [
+pub(super) const LOGCOUNT_CODE: [(u32, u64); 14] = [
     (5, 17),
     (4, 11),
     (4, 15),
@@ -802,7 +805,7 @@ const LOGCOUNT_CODE: [(u32, u64); 14] = [
 ];
 
 /// Bits stored below the leading one of a frequency `2^zeros..`.
-fn ans_precision(shift: u32, zeros: u32) -> u32 {
+pub(super) fn ans_precision(shift: u32, zeros: u32) -> u32 {
     (shift as i32 - ((12 - zeros as i32) >> 1)).clamp(0, zeros as i32) as u32
 }
 
@@ -865,65 +868,86 @@ fn normalize_ans(h: &[u32], shift: u32) -> Option<(Vec<u16>, Vec<u8>, usize)> {
     }
 }
 
+/// A bucket of the alias table: the states in it from `cutoff` on belong to
+/// `symbol`, those below to the symbol with the bucket's number.
+#[derive(Clone, Copy)]
+pub(super) struct Bucket {
+    pub(super) cutoff: u16,
+    pub(super) symbol: u8,
+    /// What makes a place in the bucket one below the frequency of
+    /// `symbol` (wrapping).
+    pub(super) add: u16,
+}
+
+/// The alias table for the frequencies `f` (4096 in all) of a whole
+/// alphabet of two to the `log_alpha`, at most 256.
+pub(super) fn alias_table(f: &[u16], log_alpha: u32) -> Vec<Bucket> {
+    let log_bucket = 12 - log_alpha;
+    let bucket = 1u32 << log_bucket;
+    if let Some(s) = f.iter().position(|&v| v == 4096) {
+        return (0..f.len())
+            .map(|i| Bucket {
+                cutoff: 0,
+                symbol: s as u8,
+                add: (i << log_bucket) as u16,
+            })
+            .collect();
+    }
+    let alphabet = used_len_of(f);
+    let mut cutoff: Vec<u32> = f.iter().map(|&v| v as u32).collect();
+    let mut symbol: Vec<usize> = (0..f.len())
+        .map(|i| if i < alphabet { i } else { 0 })
+        .collect();
+    let mut offset = vec![0u32; f.len()];
+    let mut under: Vec<usize> = Vec::new();
+    let mut over: Vec<usize> = Vec::new();
+    for (i, &c) in cutoff.iter().enumerate() {
+        if c < bucket {
+            under.push(i);
+        } else if c > bucket {
+            over.push(i);
+        }
+    }
+    while let (Some(&o), Some(&u)) = (over.last(), under.last()) {
+        over.pop();
+        under.pop();
+        cutoff[o] -= bucket - cutoff[u];
+        symbol[u] = o;
+        offset[u] = cutoff[o];
+        if cutoff[o] < bucket {
+            under.push(o);
+        } else if cutoff[o] > bucket {
+            over.push(o);
+        }
+    }
+    (0..f.len())
+        .map(|i| Bucket {
+            cutoff: cutoff[i] as u16,
+            symbol: symbol[i] as u8,
+            add: (offset[i] as u16).wrapping_sub(cutoff[i] as u16),
+        })
+        .collect()
+}
+
+fn used_len_of(f: &[u16]) -> usize {
+    f.iter().rposition(|&v| v > 0).map_or(0, |i| i + 1)
+}
+
 /// For each symbol and offset below its frequency, the 12-bit state slot
 /// that the decoder's alias table maps to it.
 fn ans_slots(f: &[u16], log_alpha: u32) -> Vec<Vec<u16>> {
-    let table = f.len();
     let log_bucket = 12 - log_alpha;
-    let bucket = 1u32 << log_bucket;
-    // (symbol, offset) for every slot, as the decoder derives it.
-    let mut map = vec![(0usize, 0u32); 4096];
-    if let Some(s) = f.iter().position(|&v| v == 4096) {
-        for (idx, m) in map.iter_mut().enumerate() {
-            *m = (s, idx as u32);
-        }
-    } else {
-        let alphabet = f.iter().rposition(|&v| v > 0).map_or(0, |i| i + 1);
-        let mut cutoff: Vec<u32> = f.iter().map(|&v| v as u32).collect();
-        let mut alias_sym: Vec<usize> = (0..table)
-            .map(|i| if i < alphabet { i } else { 0 })
-            .collect();
-        let mut alias_off = vec![0u32; table];
-        let mut under: Vec<usize> = Vec::new();
-        let mut over: Vec<usize> = Vec::new();
-        for i in 0..table {
-            if cutoff[i] < bucket {
-                under.push(i);
-            } else if cutoff[i] > bucket {
-                over.push(i);
-            }
-        }
-        while let (Some(&o), Some(&u)) = (over.last(), under.last()) {
-            over.pop();
-            under.pop();
-            let by = bucket - cutoff[u];
-            cutoff[o] -= by;
-            alias_sym[u] = o;
-            alias_off[u] = cutoff[o];
-            if cutoff[o] < bucket {
-                under.push(o);
-            } else if cutoff[o] > bucket {
-                over.push(o);
-            }
-        }
-        for idx in 0..4096u32 {
-            let i = (idx >> log_bucket) as usize;
-            let pos = idx & (bucket - 1);
-            map[idx as usize] = if cutoff[i] == bucket || pos >= cutoff[i] {
-                if cutoff[i] == bucket {
-                    (i, pos)
-                } else {
-                    let off = (alias_off[i] as u16).wrapping_sub(cutoff[i] as u16) as u32;
-                    (alias_sym[i], off + pos)
-                }
-            } else {
-                (i, pos)
-            };
-        }
-    }
     let mut slots: Vec<Vec<u16>> = f.iter().map(|&v| vec![u16::MAX; v as usize]).collect();
-    for (idx, &(s, off)) in map.iter().enumerate() {
-        slots[s][off as usize] = idx as u16;
+    let mut idx = 0;
+    for (i, b) in alias_table(f, log_alpha).into_iter().enumerate() {
+        for pos in 0..1u16 << log_bucket {
+            if pos >= b.cutoff {
+                slots[b.symbol as usize][b.add.wrapping_add(pos) as usize] = idx;
+            } else {
+                slots[i][pos as usize] = idx;
+            }
+            idx += 1;
+        }
     }
     debug_assert!(slots.iter().all(|v| v.iter().all(|&x| x != u16::MAX)));
     slots
