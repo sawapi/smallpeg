@@ -90,6 +90,21 @@ jobs:
       - name: Pack
         run: cd npm && npm pack --dry-run
 
+  # Where a `usize` has 32 bits, as in WebAssembly. A debug build, so that
+  # an overflow fails.
+  bits32:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+      - name: Linker and C library for 32 bits
+        run: sudo apt-get update && sudo apt-get install -y gcc-multilib
+      - name: Tests (32-bit debug build, parallel and jxl features)
+        run: cargo test --target i686-unknown-linux-gnu --features parallel,jxl
+
   msrv:
     # rust-version in Cargo.toml is a promise; this keeps it honest.
     runs-on: ubuntu-latest
