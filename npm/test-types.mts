@@ -26,6 +26,9 @@ import initJxl, { toJxl, type JxlOptions, type JxlOutput } from "smallpeg/jxl";
 import type { Bytes as JxlBytes } from "smallpeg/jxl";
 import * as jxlWeb from "smallpeg/jxl/web";
 import { createWorker as createJxlWorker, type JxlWorkerApi } from "smallpeg/jxl/worker";
+import { fromJxl, whyNot as whyNoJpeg, type Bytes as FromJxlBytes, type Reason as FromJxlReason } from "smallpeg/from-jxl";
+import * as fromJxlWeb from "smallpeg/from-jxl/web";
+import { createWorker as createFromJxlWorker, type FromJxlWorkerApi } from "smallpeg/from-jxl/worker";
 import type { JxlOutput as WorkerJxlOutput, WorkerOptions as JxlWorkerOptions } from "smallpeg/jxl/worker";
 import type { Image as WorkerImage } from "smallpeg/worker";
 
@@ -159,5 +162,22 @@ jw.encode(rgb);
 w.toJxl(jpeg);
 // @ts-expect-error the worker loads the wasm itself
 jw.init();
+
+// The way back: smallpeg/from-jxl.
+await fromJxlWeb.init("https://example.com/smallpeg_from_jxl_wasm_bg.wasm");
+fromJxlWeb.initSync(new Uint8Array(0));
+const original: FromJxlBytes | undefined = fromJxl(jpeg);
+const noJpeg: FromJxlReason | undefined = fromJxlWeb.whyNot(jpeg, "fromJxl");
+const notJxl: FromJxlReason = "not-jxl";
+// @ts-expect-error fromJxl can return undefined
+const sureJpeg: FromJxlBytes = fromJxl(jpeg);
+// @ts-expect-error only fromJxl can be asked about here
+whyNoJpeg(jpeg, "toJxl");
+const fw: FromJxlWorkerApi = createFromJxlWorker({ wasm: new Uint8Array(0) });
+const wOriginal: FromJxlBytes | undefined = await fw.fromJxl(jpeg);
+fw.terminate();
+// @ts-expect-error toJxl is on the other worker
+fw.toJxl(jpeg);
+void [original, noJpeg, notJxl, sureJpeg, wOriginal];
 
 export { a, b, maybe, sure, wmaybe, wimg, wsize, wsame, wsync, wsure, wjxl, wjxlSame, wjxlSync };

@@ -366,8 +366,59 @@ assert.deepEqual(Object.keys(jxlNode).sort(), ["default", "init", "initSync", "t
 // Its worker entry point's protocol, over a MessageChannel.
 const { testJxlWorker } = await import("./test-worker.mjs");
 await testJxlWorker(jxlWeb, web);
+
+// smallpeg/from-jxl: the way back, in the same way.
+function runFromJxl(lib, name) {
+  const [width, height] = [96, 64];
+  const image = { data: gradient(width, height, 3), width, height };
+  const jpegs = [
+    node.encode(image),
+    node.encode(image, { quality: 95, fullColor: true, iccProfile: new Uint8Array(300).fill(7) }),
+    node.encode({ data: gradient(width, height, 1), width, height }),
+  ];
+  for (const jpeg of jpegs) {
+    for (const chromaFromLuma of [false, true]) {
+      const back = lib.fromJxl(jxlNode.toJxl(jpeg, { chromaFromLuma }).data);
+      assert.deepEqual(back, jpeg, `${name}: the same bytes`);
+      // The caller's own: a whole buffer, not a view into memory.
+      assert.ok(back.buffer instanceof ArrayBuffer && back.buffer.byteLength === back.length);
+    }
+  }
+  // A file of the first release that wrote JPEG XL.
+  const old = (f) => readFileSync(new URL(`../tests/jxl/${f}`, import.meta.url));
+  assert.ok(old("color.jpg").equals(lib.fromJxl(old("color-0.16.0.jxl"))));
+  const jxl = jxlNode.toJxl(jpegs[0]).data;
+  const huge = new Uint8Array(512 * 1024 * 1024 + 1);
+  huge.set(jxl);
+  const other = Buffer.concat([jxl.subarray(0, 32), Buffer.from("\0\0\0\x0CjxlpABCD"), jxl.subarray(32)]);
+  for (const [file, why, what] of [
+    [jxl, undefined, "fine"],
+    [new Uint8Array(0), "not-jxl", "empty"],
+    [jpegs[0], "not-jxl", "a JPEG"],
+    [jxl.subarray(0, jxl.length >> 1), "damaged", "cut short"],
+    [jxlNode.toJxl(jpegs[0], { reconstruction: false }).data, "unsupported", "the image only"],
+    [other, "unsupported", "another program's box"],
+    [huge, "too-large", "over 512 MB"],
+  ]) {
+    assert.equal(lib.whyNot(file, "fromJxl"), why, `${name}: ${what}`);
+    assert.equal(lib.fromJxl(file) === undefined, why !== undefined, `${name}: ${what}`);
+  }
+  assert.throws(() => lib.whyNot(jxl, "toJxl"), { name: "TypeError", message: /^smallpeg: the function must be "fromJxl", got "toJxl"$/ });
+  assert.throws(() => lib.fromJxl("not bytes"), { name: "TypeError", message: /^smallpeg: the JPEG XL file must be/ });
+  assert.throws(() => lib.whyNot("not bytes", "fromJxl"), { name: "TypeError", message: /^smallpeg: the JPEG XL file must be/ });
+  console.log(`${name}: ok`);
+}
+const fromJxlNode = await import("smallpeg/from-jxl");
+await fromJxlNode.init();
+runFromJxl(fromJxlNode, "from-jxl node");
+const fromJxlWeb = await import("smallpeg/from-jxl/web");
+await fromJxlWeb.init(readFileSync(new URL("./from-jxl-web/smallpeg_from_jxl_wasm_bg.wasm", import.meta.url)));
+runFromJxl(fromJxlWeb, "from-jxl web");
+assert.deepEqual(Object.keys(fromJxlNode).sort(), ["default", "fromJxl", "init", "initSync", "whyNot"]);
+assert.deepEqual(Object.keys(fromJxlWeb).sort(), Object.keys(fromJxlNode).sort());
+
 // The worker entry points need Web Workers, and say so.
-for (const entry of ["smallpeg/worker", "smallpeg/jxl/worker"]) {
+for (const entry of ["smallpeg/worker", "smallpeg/jxl/worker", "smallpeg/from-jxl/worker"]) {
   const { createWorker, ...rest } = await import(entry);
   assert.deepEqual(Object.keys(rest), [], `${entry}: one export`);
   assert.throws(() => createWorker(), { name: "TypeError", message: "smallpeg: createWorker needs Web Workers" });
@@ -376,14 +427,18 @@ for (const entry of ["smallpeg/worker", "smallpeg/jxl/worker"]) {
 {
   const { testWorkerEntries } = await import("./test-worker.mjs");
   const small = web.encode({ data: new Uint8Array(40 * 30 * 3).map((_, i) => i * 3), width: 40, height: 30 });
+  const smallJxl = jxlWeb.toJxl(small).data;
   await testWorkerEntries([
     ["smallpeg/worker", "worker-main.mjs", Object.keys(web).filter((k) => !["default", "init", "initSync"].includes(k)), (w) => w.info(small), web.info(small)],
     ["smallpeg/jxl/worker", "jxl-worker-main.mjs", ["toJxl", "whyNot"], (w) => w.toJxl(small), jxlWeb.toJxl(small)],
+    ["smallpeg/from-jxl/worker", "from-jxl-worker-main.mjs", ["fromJxl", "whyNot"], (w) => w.fromJxl(smallJxl), small],
   ]);
 }
 // It stays out of the main entry points.
 assert.equal(node.toJxl, undefined);
 assert.equal(web.toJxl, undefined);
+assert.equal(node.fromJxl, undefined);
+assert.equal(jxlNode.fromJxl, undefined);
 
 // Each way of loading the wasm, in a fresh process: once the glue has
 // loaded, it ignores later loads, so one process would hide a broken form.
@@ -418,6 +473,13 @@ const initCases = [
   "jxl:require",
   "jxl-node:require",
   "jxl-node:browser-style-calls",
+  "from-jxl:before-init",
+  "from-jxl:main-init-is-not-enough",
+  "from-jxl:init-bytes",
+  "from-jxl:initSync-bytes",
+  "from-jxl:require",
+  "from-jxl-node:require",
+  "from-jxl-node:browser-style-calls",
 ];
 const script = fileURLToPath(new URL("./test-init.mjs", import.meta.url));
 for (const c of initCases) {
@@ -438,6 +500,7 @@ function api(entry) {
 }
 assert.deepEqual(api("node"), api("web"), "node.d.mts and web.d.mts differ in the shared API");
 assert.deepEqual(api("jxl-node"), api("jxl-web"), "jxl-node.d.mts and jxl-web.d.mts differ in the shared API");
+assert.deepEqual(api("from-jxl-node"), api("from-jxl-web"), "from-jxl-node.d.mts and from-jxl-web.d.mts differ in the shared API");
 
 // The .wasm is in web/ only, and the Node glue finds it there. A server
 // bundle may instead have the glue in a file of its own, with a copy of
@@ -447,7 +510,7 @@ assert.deepEqual(api("jxl-node"), api("jxl-web"), "jxl-node.d.mts and jxl-web.d.
   const dir = mkdtempSync(join(tmpdir(), "smallpeg-glue-"));
   try {
     writeFileSync(join(dir, "package.json"), "{}");
-    for (const [name, from, web] of [["smallpeg_wasm", "node", "web"], ["smallpeg_jxl_wasm", "jxl-node", "jxl-web"]]) {
+    for (const [name, from, web] of [["smallpeg_wasm", "node", "web"], ["smallpeg_jxl_wasm", "jxl-node", "jxl-web"], ["smallpeg_from_jxl_wasm", "from-jxl-node", "from-jxl-web"]]) {
       const file = (path) => fileURLToPath(new URL(path, import.meta.url));
       assert.ok(!existsSync(file(`${from}/${name}_bg.wasm`)), `${from}/ has no .wasm of its own`);
       copyFileSync(file(`${from}/${name}.js`), join(dir, `${name}.js`));

@@ -79,6 +79,16 @@ try {
   writeFileSync(at("gray.jpg"), gray);
   assert.match(works("gray.jpg", "-o", "gray.jxl"), /; the original JPEG cannot be had back from it, so keep that too$/m);
 
+  // And back: by what the file is, whatever its name.
+  assert.match(works("out.jxl", "-o", "back.jpg"), /^\d+ -> \d+ bytes \(\+[\d.]+%\); the original JPEG\n$/);
+  assert.ok(readFileSync(at("back.jpg")).equals(input));
+  writeFileSync(at("named.jpg"), readFileSync(at("out.jxl")));
+  works("named.jpg", "-o", "named.jpg");
+  assert.ok(readFileSync(at("named.jpg")).equals(input));
+  // A JPEG by the name of .jxl is still one.
+  writeFileSync(at("jpeg.jxl"), input);
+  assert.doesNotMatch(works("jpeg.jxl", "-o", "jpeg.jpg"), /original/);
+
   // Over the input itself, keeping its permissions; no file left behind.
   writeFileSync(at("self.jpg"), input);
   if (!windows) chmodSync(at("self.jpg"), 0o600);
@@ -94,6 +104,8 @@ try {
     assert.ok(r.stdout.equals(same), `${args}`);
     assert.match(`${r.stderr}`, /^\d+ -> \d+ bytes \(.*\n$/);
   }
+  const restored = piped(readFileSync(at("out.jxl")), "-", "-o", "-");
+  assert.ok(restored.stdout.equals(input), `${restored.stderr}`);
   assert.match(works("in.jpg", "-o", "out.jpg"), /bytes/);
   assert.ok(!existsSync(at("-")));
   const bad = piped("not a JPEG", "-", "-o", "-");
@@ -141,7 +153,14 @@ try {
   writeFileSync(at("zero.jpg"), zero);
   works("zero.jpg", "-o", "zero-small.jpg");
   fails(/zero\.jpg: a kind of JPEG that cannot be converted to JPEG XL$/m, "zero.jpg", "-o", "no.jxl");
+  fails(/gray\.jxl: no JPEG can be had back from this JPEG XL file/, "gray.jxl", "-o", "no.jpg");
+  writeFileSync(at("cut.jxl"), readFileSync(at("out.jxl")).subarray(0, 900));
+  fails(/cut\.jxl: the JPEG XL file is damaged or incomplete$/m, "cut.jxl", "-o", "no.jpg");
+  writeFileSync(at("text.jxl"), "not a JPEG XL file");
+  fails(/text\.jxl: not a JPEG XL file$/m, "text.jxl", "-o", "no.jpg");
+  fails(/out\.jxl: already a JPEG XL file/, "out.jxl", "-o", "no.jxl");
   for (const option of ["--quality", "--max-width", "--max-height"]) {
+    fails(/gives the original JPEG back as it was/, "out.jxl", "-o", "no.jpg", option, "50");
     fails(/a \.jxl file keeps the image as it is/, "in.jpg", "-o", "no.jxl", option, "50");
   }
   for (const name of ["no.png", "no.WebP", "no.avif", "no.ico", ".png"]) fails(/cannot write \.\w+ files, only \.jpg and \.jxl$/m, "in.jpg", "-o", name);

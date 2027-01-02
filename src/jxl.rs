@@ -36,8 +36,9 @@ pub use read::{jxl_to_jpeg, jxl_to_jpeg_with};
 /// than 1 if it is coded as RGB, a zero in a quantization table, or in an
 /// RGB one a DC step over 1024).
 ///
-/// The file also holds what a JPEG XL decoder needs to write the
-/// original JPEG back, byte for byte, when the format can describe it:
+/// The file also holds what [`jxl_to_jpeg`] or another decoder needs to
+/// write the original JPEG back, byte for byte, when the format can
+/// describe it:
 /// [`JxlOutput::reconstruction`] says whether it does, and
 /// [`JxlOptions::reconstruction`] what that costs and when it is left
 /// out. The color profile, Exif and XMP carry over either way
@@ -53,7 +54,7 @@ pub use read::{jxl_to_jpeg, jxl_to_jpeg_with};
 /// if let Ok(jxl) = smallpeg::jpeg_to_jxl(&jpeg) {
 ///     // jxl.data is the file to keep.
 ///     if jxl.reconstruction {
-///         // A decoder can rebuild the JPEG from it, so the JPEG can go.
+///         // `jxl_to_jpeg` gets the JPEG back from it.
 ///     }
 /// #   assert!(jxl.reconstruction && !jxl.data.is_empty());
 /// }

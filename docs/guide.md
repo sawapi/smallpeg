@@ -141,8 +141,8 @@ the frame size declared in the header, not the file size, so for input you
 do not control, check `jpeg_info` first or pass a `Limits` to the `_with`
 variants (`decode_jpeg_with`, `optimize_jpeg_with`, `upright_jpeg_with`, ...). `Limits` caps the
 frame's pixel count (100 megapixels by default) and the number of
-progressive scans. All of them, and `jpeg_to_jxl`, are fuzzed
-weekly in CI.
+progressive scans. All of them, and `jpeg_to_jxl` and
+`jxl_to_jpeg`, are fuzzed weekly in CI.
 
 `Error` says why a file was refused:
 
@@ -152,6 +152,7 @@ weekly in CI.
 | `Damaged` | is cut short or contradicts itself |
 | `Unsupported` | is of a kind the function does not handle, such as arithmetic coding |
 | `TooLarge` | has more pixels or scans than the `Limits` allow |
+| `NotJxl` | does not start as a JPEG XL file does (only from `jxl_to_jpeg`) |
 
 Damage can look like another reason, so treat it as a hint for the person
 with the file. More reasons may be added.
@@ -162,8 +163,8 @@ With the `jxl` feature, `jpeg_to_jxl` recompresses a JPEG as JPEG XL. The
 JPEG's coefficients are stored as they are, so the image is the same and
 only the entropy coding changes; a photo comes out about 10% smaller than
 the optimized JPEG. Unless turned off with
-`JxlOptions::reconstruction(false)`, the file also holds what a JPEG XL
-decoder needs to write the original JPEG back byte for byte. With that, a
+`JxlOptions::reconstruction(false)`, the file also holds what it takes to
+write the original JPEG back byte for byte. With that, a
 JPEG under about 3 KB can come out larger.
 
 ```toml
@@ -174,10 +175,20 @@ smallpeg = { version = "0.23", features = ["jxl"] }
 if let Ok(out) = smallpeg::jpeg_to_jxl(&jpeg) {
     std::fs::write("photo.jxl", &out.data)?;
     if out.reconstruction {
-        // the original JPEG can be had back from photo.jxl
+        // the original JPEG can be had back from photo.jxl:
+        assert_eq!(smallpeg::jxl_to_jpeg(&out.data).unwrap(), jpeg);
     }
 }
 ```
+
+`jxl_to_jpeg` reads files that any version since 0.16.0 wrote, if
+`reconstruction` was true. It is not a general JPEG XL decoder: a file
+without that data, and most files from other programs, even ones made from
+a JPEG, are `Error::Unsupported`. `jxl_to_jpeg_with` takes `Limits` for
+files from anywhere. The file has no checksum for the JPEG: most damage
+gives an error, but some changes the JPEG unnoticed, so before deleting the
+only copy of a JPEG, compare as above. Other JPEG XL decoders that can
+rebuild JPEG files get it back too.
 
 JPEGs without chroma subsampling (4:4:4) can come out smaller still with
 `JxlOptions::chroma_from_luma(true)`, which predicts chroma from luma:
@@ -200,14 +211,12 @@ Not converted:
 - over 100 megapixels or 128 scans, unless `JxlOptions::limits` allows
   more (`Error::TooLarge`)
 
-Chrome 155, Firefox 158 and Safari 17 and later display JPEG XL. smallpeg
-writes it but does not read it: getting the JPEG back takes a JPEG XL
-decoder that can rebuild JPEG files. The bytes of the output may change in
+Chrome 155, Firefox 158 and Safari 17 and later display JPEG XL. The bytes of the output may change in
 any release; the image does not. (A JPEG coded as RGB can show slightly
 lighter or darker at low quality, clearly so at the very lowest, as JPEG XL
 rounds its middle level to a whole step; the JPEG can be rebuilt all the
-same.) From JavaScript it is
-`smallpeg/jxl` ([npm-api.md](npm-api.md#jpeg-xl)).
+same.) From JavaScript they are
+`smallpeg/jxl` and `smallpeg/from-jxl` ([npm-api.md](npm-api.md#jpeg-xl)).
 
 ## Threads
 

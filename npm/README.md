@@ -52,6 +52,7 @@ Or convert it to JPEG XL, from which the original file can be had back:
 
 ```sh
 npx smallpeg photo.jpg -o photo.jxl
+npx smallpeg photo.jxl -o photo.jpg   # the original, byte for byte
 ```
 
 ## Install
@@ -100,8 +101,8 @@ writeFileSync("gradient.jpg", jpeg);
 ```
 
 Convert a JPEG to JPEG XL. The image is the same, a photo comes out about
-10% smaller than the optimized JPEG, and a JPEG XL decoder can write the
-original file back byte for byte when `reconstruction` is true. Chrome 155,
+10% smaller than the optimized JPEG, and `fromJxl` gives the original file
+back byte for byte when `reconstruction` is true. Chrome 155,
 Firefox 158 and Safari 17 and later display it.
 
 ```js
@@ -114,6 +115,12 @@ if (output) {
   writeFileSync("photo.jxl", output.data);
   console.log(`original can be rebuilt: ${output.reconstruction}`);
 }
+```
+
+```js
+import { fromJxl } from "smallpeg/from-jxl";
+
+const original = fromJxl(readFileSync("photo.jxl")); // undefined if there is no JPEG to be had back
 ```
 
 ## Browser
@@ -154,8 +161,8 @@ const jpeg = await smallpeg.encode(pixels, { quality: 80 });
 - **Encode** gray, RGB or RGBA pixels, such as a canvas `ImageData`.
 - **Optimize** an existing JPEG losslessly: same pixels, fewer bytes.
 - **Recompress as JPEG XL** (`smallpeg/jxl`): the same image in a smaller
-  file, from which a JPEG XL decoder can write the original JPEG back byte
-  for byte.
+  file, from which `smallpeg/from-jxl` gets the original JPEG back byte for
+  byte.
 - **Turn upright** a phone photo by its EXIF orientation, losslessly.
 - **Strip metadata** such as EXIF and GPS position, keeping the color
   profile and orientation.
@@ -181,6 +188,9 @@ const jpeg = await smallpeg.encode(pixels, { quality: 80 });
 | `createWorker({ wasm? })` (from `/worker`) | The functions above returning promises, run in a Web Worker; `ready`, `terminate()` |
 | `toJxl(jpeg, { reconstruction, chromaFromLuma })` (from `/jxl`) | `{ data, reconstruction }`: the JPEG as JPEG XL with the same image, or `undefined` |
 | `whyNot(jpeg, "toJxl")` (from `/jxl`) | Why `toJxl` returned `undefined`, as above |
+| `fromJxl(jxl)` (from `/from-jxl`) | The original JPEG, byte for byte, from a file `toJxl` made, or `undefined` |
+| `whyNot(jxl, "fromJxl")` (from `/from-jxl`) | Why `fromJxl` returned `undefined`, as above, with `"not-jxl"` for `"not-jpeg"` |
+| `createWorker({ wasm? })` (from `/from-jxl/worker`) | `fromJxl` and `whyNot` returning promises, run in a Web Worker; `ready`, `terminate()` |
 | `createWorker({ wasm? })` (from `/jxl/worker`) | `toJxl` and `whyNot` returning promises, run in a Web Worker; `ready`, `terminate()` |
 
 Images are plain `{ data, width, height, channels }` objects, and every
