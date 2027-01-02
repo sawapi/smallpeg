@@ -114,6 +114,8 @@ pub(super) fn data(d: &[u8], p: &Parsed, meta: &Meta) -> Option<Vec<u8>> {
         }
     }
     let mut r = read::parse(d, p)?;
+    // What this crate would not read back.
+    unbox::check_scans(&r.markers, &r.scans).ok()?;
     mark_apps(&mut r, meta);
     rebuild::rebuilds(&r, d, p).then(|| write::write(&r, p))
 }
@@ -524,6 +526,25 @@ mod tests {
             }
             for n in (0..jxl.len()).step_by(1 + jxl.len() / 50) {
                 assert!(crate::jxl_to_jpeg(&jxl[..n]).is_err(), "file {i}: {n}");
+            }
+        }
+    }
+
+    /// A sequential file can code a component again. Up to the limit it
+    /// comes back; past it the output does not say that it would.
+    #[test]
+    fn repeated_scans_come_back() {
+        let gray: Vec<u8> = image(40, 24).chunks(3).map(|p| p[1]).collect();
+        let d = Encoder::new(85).encode_gray(&gray, 40, 24);
+        let at = d.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap();
+        let (head, scan) = (&d[..at], &d[at..d.len() - 2]);
+        let most = unbox::MAX_REPEATS as usize;
+        for n in 1..=most + 1 {
+            let d = [head, &scan.repeat(n), &[0xFF, 0xD9]].concat();
+            let jxl = crate::jpeg_to_jxl(&d).unwrap();
+            assert_eq!(jxl.reconstruction, n <= most, "{n}");
+            if jxl.reconstruction {
+                assert!(crate::jxl_to_jpeg(&jxl.data) == Ok(d), "{n}");
             }
         }
     }

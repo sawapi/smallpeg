@@ -229,12 +229,18 @@ fn read_scan(r: &mut BitReader, comps: usize) -> Result<Scan, Error> {
     }
 }
 
+/// How often a sequential file may code a component.
+pub(super) const MAX_REPEATS: u8 = 4;
+
 /// The scans have to code every coefficient once, bit by bit, as the JPEG
 /// parser asks of a progressive file. Otherwise a few bytes could ask for
-/// a JPEG many times the size of its image.
-fn check_scans(markers: &[u8], scans: &[Scan]) -> Result<(), Error> {
+/// a JPEG many times the size of its image. A sequential file may code a
+/// component again, but only a few times. The writer makes no box that
+/// this refuses.
+pub(super) fn check_scans(markers: &[u8], scans: &[Scan]) -> Result<(), Error> {
     let mut progressive = None;
     let mut approx = [[-1i8; 64]; 3];
+    let mut times = [0; 3];
     let mut scans = scans.iter();
     for &m in markers {
         match m {
@@ -248,11 +254,16 @@ fn check_scans(markers: &[u8], scans: &[Scan]) -> Result<(), Error> {
                     return Err(Error::Damaged);
                 }
                 for c in &s.comps {
+                    if !progressive {
+                        times[c.comp] += 1;
+                        if times[c.comp] > MAX_REPEATS {
+                            return Err(Error::Unsupported);
+                        }
+                        continue;
+                    }
                     let state = &mut approx[c.comp][ss..=se];
                     let want = if ah == 0 { -1 } else { ah as i8 };
                     if state.iter().any(|&a| a != want) {
-                        // (A sequential file might have a component twice,
-                        // but that is not worth the risk.)
                         return Err(Error::Unsupported);
                     }
                     state.fill(al as i8);
