@@ -2,7 +2,7 @@
 //! `jpeg_to_jxl` says can be rebuilt has to come back.
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use smallpeg::{Error, JxlOptions, Limits, jpeg_to_jxl_with, jxl_to_jpeg_with};
+use smallpeg::{JxlOptions, Limits, jpeg_to_jxl_with, jxl_to_jpeg_with};
 
 fuzz_target!(|data: &[u8]| {
     let limits = Limits::default().max_pixels(1 << 18);
@@ -11,10 +11,6 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(jxl) = jpeg_to_jxl_with(data, &options)
         && jxl.reconstruction
     {
-        match jxl_to_jpeg_with(&jxl.data, &limits) {
-            Ok(back) => assert!(back == data),
-            // (A sequential file that codes a component twice.)
-            Err(e) => assert_eq!(e, Error::Unsupported),
-        }
+        assert!(jxl_to_jpeg_with(&jxl.data, &limits).as_deref() == Ok(data));
     }
 });
