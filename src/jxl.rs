@@ -24,9 +24,11 @@ mod entropy;
 mod frame;
 mod icc;
 mod modular;
+mod read;
 mod recon;
 
 use frame::Frame;
+pub use read::{jxl_to_jpeg, jxl_to_jpeg_with};
 
 /// Recompress a baseline or progressive JPEG, color or grayscale, as
 /// JPEG XL without changing its coefficients. An [`Error`] for files this
@@ -34,8 +36,9 @@ use frame::Frame;
 /// than 1 if it is coded as RGB, a zero in a quantization table, or in an
 /// RGB one a DC step over 1024).
 ///
-/// The file also holds what a JPEG XL decoder needs to write the
-/// original JPEG back, byte for byte, when the format can describe it:
+/// The file also holds what [`jxl_to_jpeg`] or another decoder needs to
+/// write the original JPEG back, byte for byte, when the format can
+/// describe it:
 /// [`JxlOutput::reconstruction`] says whether it does, and
 /// [`JxlOptions::reconstruction`] what that costs and when it is left
 /// out. The color profile, Exif and XMP carry over either way
@@ -51,7 +54,7 @@ use frame::Frame;
 /// if let Ok(jxl) = smallpeg::jpeg_to_jxl(&jpeg) {
 ///     // jxl.data is the file to keep.
 ///     if jxl.reconstruction {
-///         // A decoder can rebuild the JPEG from it, so the JPEG can go.
+///         // `jxl_to_jpeg` gets the JPEG back from it.
 ///     }
 /// #   assert!(jxl.reconstruction && !jxl.data.is_empty());
 /// }
@@ -355,7 +358,7 @@ fn container(codestream: &[u8], meta: &Meta, jbrd: Option<&[u8]>, level: u8) -> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::bits::Bits;
     use super::entropy::write_ans_histogram;
     use super::*;
@@ -695,7 +698,7 @@ mod tests {
     }
 
     /// `jpeg` with other ids in its frame and scan headers.
-    fn with_ids(jpeg: &[u8], ids: [u8; 3], jfif: bool) -> Vec<u8> {
+    pub(super) fn with_ids(jpeg: &[u8], ids: [u8; 3], jfif: bool) -> Vec<u8> {
         let mut j = jpeg.to_vec();
         let mut at = 2;
         while at < j.len() - 2 {

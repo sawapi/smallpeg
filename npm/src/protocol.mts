@@ -7,6 +7,7 @@
 //                   then { type: "result", id, value } or { type: "error", id, error }
 
 import type { Api } from "./core.mjs";
+import type { FromJxlApi } from "./from-jxl-core.mjs";
 import type { JxlApi } from "./jxl-core.mjs";
 
 /**
@@ -83,23 +84,35 @@ type _JxlExhaustive = Assert<
     : false
 >;
 
+// And for smallpeg/from-jxl.
+export const fromJxlNames = ["fromJxl", "whyNot"] as const;
+type _FromJxlExhaustive = Assert<
+  [keyof FromJxlApi] extends [(typeof fromJxlNames)[number]]
+    ? [(typeof fromJxlNames)[number]] extends [keyof FromJxlApi]
+      ? true
+      : false
+    : false
+>;
+
 /**
- * The largest JPEG `toJxl` takes, in bytes (jxl-core.mts says why, and
- * fails to compile if its own copy differs). Here so that the worker's
- * client does not load that file for a number.
+ * The largest file `toJxl` and `fromJxl` take, in bytes (jxl-core.mts says
+ * why; it and from-jxl-core.mts fail to compile if their own copies
+ * differ). Here so that a worker's client does not load those files for a
+ * number.
  */
 export const MAX_JXL_INPUT = 536_870_912; // 512 MiB
 
 /**
- * What a call of `toJxl` sends to the worker: a JPEG over the limit is
- * refused whatever it holds, so an empty array goes in its place instead
+ * What a call of `toJxl` or `fromJxl` sends to the worker: a file over the
+ * limit is refused whatever it holds, so an empty array goes in its place instead
  * of a copy of it. The worker still answers, with `undefined` for the
- * empty file or the error for wrong options, as it would for the JPEG.
- * (`whyNot` gets the JPEG itself: it would call an empty one no JPEG.)
+ * empty file or the error for wrong options, as it would for the file.
+ * (`whyNot` gets the file itself: an empty one has another reason.)
  */
 export function jxlArgs(fn: string, args: unknown[]): unknown[] {
-  const [jpeg, ...rest] = args;
-  if (fn !== "toJxl" || !(jpeg instanceof Uint8Array) || jpeg.length <= MAX_JXL_INPUT) return args;
+  const [file, ...rest] = args;
+  if (fn !== "toJxl" && fn !== "fromJxl") return args;
+  if (!(file instanceof Uint8Array) || file.length <= MAX_JXL_INPUT) return args;
   return [new Uint8Array(0), ...rest];
 }
 

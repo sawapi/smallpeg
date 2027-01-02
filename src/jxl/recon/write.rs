@@ -5,10 +5,10 @@ use crate::jxl::bits::Bits;
 use crate::optimize::Parsed;
 
 /// Distributions of the box's variable-length numbers: (offset, bits).
-type Dist = [(u32, u32); 4];
-const ONE_TO_FOUR: Dist = [(1, 0), (2, 0), (3, 0), (4, 0)];
-const COUNT: Dist = [(0, 0), (1, 2), (4, 4), (20, 16)];
-const BLOCK_STEP: Dist = [(0, 0), (1, 3), (9, 5), (41, 28)];
+pub(super) type Dist = [(u32, u32); 4];
+pub(super) const ONE_TO_FOUR: Dist = [(1, 0), (2, 0), (3, 0), (4, 0)];
+pub(super) const COUNT: Dist = [(0, 0), (1, 2), (4, 4), (20, 16)];
+pub(super) const BLOCK_STEP: Dist = [(0, 0), (1, 3), (9, 5), (41, 28)];
 
 /// The box: the fields, then the bytes kept as they are (APP segments
 /// not held elsewhere, comments, bytes between markers, the tail) as a

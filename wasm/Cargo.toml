@@ -13,6 +13,8 @@ crate-type = ["cdylib", "rlib"]
 [features]
 # Build the module behind `smallpeg/jxl` instead of the main one.
 jxl = ["smallpeg/jxl"]
+# Or the one behind `smallpeg/from-jxl`. One of the two at a time.
+from-jxl = ["smallpeg/jxl"]
 
 [dependencies]
 smallpeg = { path = ".." }

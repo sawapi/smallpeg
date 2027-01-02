@@ -117,7 +117,7 @@ pub(super) fn round_to_f16(v: f32, up: bool) -> f32 {
 }
 
 /// Binary16 bits of `v`, truncating the mantissa.
-fn f16_bits(v: f32) -> u16 {
+pub(super) fn f16_bits(v: f32) -> u16 {
     let b = v.to_bits();
     let sign = (b >> 31) as u16;
     let exp = ((b >> 23) & 0xFF) as i32 - 127;

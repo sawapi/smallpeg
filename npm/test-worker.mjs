@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { MessageChannel } from "node:worker_threads";
 import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
-import { connect, connectFns, jxlArgs, jxlNames, MAX_JXL_INPUT, names, serve, serveFns } from "./dist/protocol.mjs";
+import { connect, connectFns, fromJxlNames, jxlArgs, jxlNames, MAX_JXL_INPUT, names, serve, serveFns } from "./dist/protocol.mjs";
 
 function message(f) {
   try {
@@ -447,8 +447,9 @@ export async function testWorkerEntries(cases) {
       assert.ok(started[0][0] instanceof URL && started[0][0].href.endsWith(`/dist/${script}`), `${entry} starts ${script}`);
       assert.ok(existsSync(fileURLToPath(started[0][0])), `${script} is in the package`);
       assert.deepEqual(started[0][1], { type: "module" });
-      if (fns.includes("toJxl")) {
-        // What createWorker() itself sends for a JPEG over the limit.
+      const big = ["toJxl", "fromJxl"].find((fn) => fns.includes(fn));
+      if (big) {
+        // What createWorker() itself sends for a file over the limit.
         const posted = [];
         let worker;
         globalThis.Worker = class {
@@ -462,7 +463,7 @@ export async function testWorkerEntries(cases) {
         };
         const client = createWorker();
         worker.onmessage({ data: { type: "ready" } });
-        client.toJxl(new Uint8Array(MAX_JXL_INPUT + 1)).catch(() => {});
+        client[big](new Uint8Array(MAX_JXL_INPUT + 1)).catch(() => {});
         client.terminate();
         assert.deepEqual(posted.map((m) => m.type), ["init", "call"]);
         assert.equal(posted[1].args[0].length, 0, "not copied to the worker");
@@ -658,11 +659,12 @@ export async function testWorkerEntries(cases) {
         port1.close();
         port2.close();
       };
-      // Asked for every function of both sets, it answers its own only.
-      const all = connectFns(port1, undefined, stop, [...new Set([...names, ...jxlNames])]);
+      // Asked for every function of all sets, it answers its own only.
+      const every = [...new Set([...names, ...jxlNames, ...fromJxlNames])];
+      const all = connectFns(port1, undefined, stop, every);
       await all.api.ready;
       assert.deepEqual(await call(all.api), want, `${script} serves its functions`);
-      for (const fn of [...names, ...jxlNames].filter((f) => !fns.includes(f))) {
+      for (const fn of every.filter((f) => !fns.includes(f))) {
         await assert.rejects(all.api[fn](), new RegExp(`^TypeError: smallpeg: no function ${fn}$`), `${script} does not serve ${fn}`);
       }
       all.api.terminate();

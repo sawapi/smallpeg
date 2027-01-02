@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [optimize_jpeg, jpeg_to_jxl]
+        target: [optimize_jpeg, jpeg_to_jxl, jxl_to_jpeg]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
@@ -38,7 +38,7 @@ jobs:
             ''|*[!0-9]*) echo "seconds must be numeric" >&2; exit 1;;
           esac
           mkdir -p "fuzz/corpus/$TARGET"
-          cargo +nightly fuzz run "$TARGET" "fuzz/corpus/$TARGET" fuzz/seeds -- \
+          cargo +nightly fuzz run "$TARGET" "fuzz/corpus/$TARGET" fuzz/seeds tests/jxl -- \
             -dict=fuzz/jpeg.dict \
             -max_total_time="$FUZZ_SECONDS" \
             -timeout=25 \
