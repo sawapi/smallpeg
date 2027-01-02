@@ -354,9 +354,11 @@ smallpeg.terminate(); // when done
   esbuild app.js \
     worker-main=node_modules/smallpeg/dist/worker-main.mjs \
     jxl-worker-main=node_modules/smallpeg/dist/jxl-worker-main.mjs \
+    from-jxl-worker-main=node_modules/smallpeg/dist/from-jxl-worker-main.mjs \
     --bundle --format=esm --out-extension:.js=.mjs --outdir=dist
   cp node_modules/smallpeg/web/smallpeg_wasm_bg.wasm \
-     node_modules/smallpeg/jxl-web/smallpeg_jxl_wasm_bg.wasm dist/
+     node_modules/smallpeg/jxl-web/smallpeg_jxl_wasm_bg.wasm \
+     node_modules/smallpeg/from-jxl-web/smallpeg_from_jxl_wasm_bg.wasm dist/
   ```
 - Loaded from another origin (a CDN), the package starts its worker
   through a same-origin script that imports it, which needs that origin
