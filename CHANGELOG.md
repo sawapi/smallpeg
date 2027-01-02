@@ -5,6 +5,8 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+## 0.24.0
+
 The original JPEG can be had back from the JPEG XL files smallpeg makes,
 without another program. Nothing that worked before needs a change.
 
@@ -18,6 +20,9 @@ without another program. Nothing that worked before needs a change.
   a `.wasm` file of its own, and `smallpeg/from-jxl/worker` runs it in a Web
   Worker.
 - The command does it too: `npx smallpeg photo.jxl -o photo.jpg`.
+- A JPEG that codes one of its components in more than four full scans, which
+  hardly any does, is still converted to JPEG XL, but now without the
+  reconstruction data: `reconstruction` is false.
 - New `Error::NotJxl`, only from those functions. The messages of the other
   errors say "file" and "image" instead of "JPEG".
 
